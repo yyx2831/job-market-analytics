@@ -179,6 +179,182 @@ def extract_skills(text: str) -> list[str]:
     return found
 
 
+# 标题关键词直接映射（用于 description 缺失的短 title 岗位）
+TITLE_SKILL_MAP: dict[str, list[str]] = {
+    # 前端/客户端
+    "前端": ["HTML/CSS", "JavaScript", "Vue", "React", "前端"],
+    "web前端": ["HTML/CSS", "JavaScript", "Vue", "React", "前端"],
+    "web": ["HTML/CSS", "JavaScript", "Vue", "React", "前端"],
+    "安卓": ["Android"],
+    "android": ["Android"],
+    "ios": ["iOS"],
+    "小程序": ["小程序", "Vue", "JavaScript"],
+    "flutter": ["Flutter"],
+    # 后端/语言
+    "后端": ["Java", "Python", "Spring", "MySQL"],
+    "java": ["Java", "Spring", "MySQL"],
+    "python": ["Python", "SQL", "Linux"],
+    "go": ["Go", "Docker", "Kubernetes"],
+    "golang": ["Go", "Docker", "Kubernetes"],
+    "c++": ["C++", "Linux"],
+    "c#": ["C#"],
+    ".net": ["C#"],
+    "php": ["PHP"],
+    "rust": ["Rust"],
+    "ruby": ["Ruby"],
+    # 数据/算法/AI
+    "算法": ["数据结构", "Python", "机器学习"],
+    "数据": ["SQL", "数据分析", "Python"],
+    "数分": ["SQL", "数据分析", "Python"],
+    "数据分析": ["SQL", "数据分析", "Python"],
+    "bi": ["SQL", "数据分析"],
+    "数据挖掘": ["SQL", "Python", "机器学习"],
+    "ai": ["大模型", "Python", "机器学习"],
+    "大模型": ["大模型", "Python", "机器学习"],
+    "ai训练": ["大模型", "Python"],
+    "机器学习": ["机器学习", "Python", "数据结构"],
+    "深度学习": ["深度学习", "Python", "PyTorch"],
+    "nlp": ["NLP", "Python", "机器学习"],
+    "cv": ["CV", "Python", "机器学习"],
+    "推荐": ["机器学习", "Python", "SQL"],
+    "搜索": ["机器学习", "Python", "SQL"],
+    # 测试/运维/安全
+    "测试": ["测试", "Linux", "Python"],
+    "qa": ["测试", "Linux"],
+    "运维": ["Linux", "Docker", "Kubernetes"],
+    "devops": ["Docker", "Kubernetes", "Linux"],
+    "sre": ["Linux", "Docker", "Kubernetes"],
+    "安全": ["网络安全"],
+    "渗透": ["网络安全"],
+    # 产品/设计/运营
+    "产品": ["产品经理", "数据分析"],
+    "product": ["产品经理", "数据分析"],
+    "pm": ["产品经理", "数据分析"],
+    "运营": ["产品运营", "数据分析"],
+    "增长": ["产品运营", "数据分析"],
+    "内容": ["产品运营"],
+    "用户": ["用户研究", "产品运营"],
+    "ui": ["UI/UX设计"],
+    "ux": ["UI/UX设计", "用户研究"],
+    "设计": ["UI/UX设计"],
+    "视觉": ["UI/UX设计"],
+    "交互": ["UI/UX设计", "用户研究"],
+    "原画": ["UI/UX设计"],
+    "插画": ["UI/UX设计"],
+    "3d": ["UI/UX设计"],
+    "游戏设计": ["UI/UX设计"],
+    # 工程/硬件/制造
+    "嵌入式": ["IOT", "C++"],
+    "硬件": ["IOT", "半导体/芯片"],
+    "芯片": ["半导体/芯片"],
+    "fpga": ["半导体/芯片"],
+    "自动化": ["智能制造", "IOT"],
+    "机械": ["智能制造", "机械"],
+    "电气": ["智能制造", "IOT"],
+    "机器人": ["智能制造", "IOT", "C++"],
+    "汽车": ["汽车"],
+    "新能源": ["新能源", "IOT"],
+    # 职能
+    "销售": ["市场推广"],
+    "商务": ["市场推广"],
+    "客户代表": ["市场推广"],
+    "大客户": ["市场推广"],
+    "市场": ["市场推广"],
+    "品牌": ["市场推广"],
+    "营销": ["市场推广"],
+    "运营主管": ["产品运营"],
+    "hr": ["HR/招聘"],
+    "人力资源": ["HR/招聘"],
+    "招聘": ["HR/招聘"],
+    "财务": ["财务/审计"],
+    "会计": ["财务/审计"],
+    "审计": ["财务/审计"],
+    "法务": ["法务/合规"],
+    "行政": ["HR/招聘"],
+    "采购": ["供应链"],
+    "供应链": ["供应链"],
+    "物流": ["供应链", "物流"],
+    "项目经理": ["项目管理"],
+    "项目": ["项目管理"],
+    # 其他技术栈
+    "spring": ["Java", "Spring"],
+    "mybatis": ["Java", "MySQL"],
+    "django": ["Python", "MySQL"],
+    "flask": ["Python"],
+    "fastapi": ["Python"],
+    "vue": ["Vue", "JavaScript"],
+    "react": ["React", "JavaScript"],
+    "angular": ["Angular", "JavaScript"],
+    "node": ["JavaScript"],
+    "大数据": ["Hadoop", "Spark", "Hive", "SQL"],
+    "云计算": ["AWS", "Azure", "Docker", "Kubernetes"],
+    "aws": ["AWS"],
+    "azure": ["Azure"],
+    "linux": ["Linux"],
+    "mysql": ["MySQL"],
+    "redis": ["Redis"],
+    "kafka": ["Kafka"],
+    "es": ["Elasticsearch"],
+    "elasticsearch": ["Elasticsearch"],
+    "docker": ["Docker"],
+    "k8s": ["Kubernetes"],
+    "kubernetes": ["Kubernetes"],
+    "cicd": ["Docker", "Kubernetes"],
+    "git": ["Git"],
+    "unity": ["Unity"],
+    "ue4": ["Unreal"],
+    "ue5": ["Unreal"],
+    "cocos": ["Cocos"],
+    "生物": ["医疗"],
+    "医药": ["医疗"],
+    "临床": ["医疗"],
+    "生信": ["医疗", "Python", "数据分析"],
+    "教师": ["教育"],
+    "讲师": ["教育"],
+    "教练": ["教育"],
+    "金融": ["金融"],
+    "风控": ["金融"],
+    "量化": ["金融", "Python", "数据分析"],
+    "支付": ["金融", "电商"],
+    "电商": ["电商"],
+    "跨境": ["电商"],
+    "外贸": ["贸易"],
+    "广告": ["市场推广"],
+    "投放": ["市场推广"],
+    "seo": ["市场推广"],
+    "sem": ["市场推广"],
+    "新媒体": ["市场推广"],
+    "编导": ["传媒"],
+    "记者": ["传媒"],
+    "内容运营": ["传媒", "产品运营"],
+    "直播": ["传媒", "产品运营"],
+    "编剧": ["传媒"],
+    "策划": ["市场推广"],
+    "文案": ["市场推广"],
+}
+
+
+def extract_skills_from_title(title: str) -> list[str]:
+    """当 description 过短时，从 title 直接映射技能。"""
+    if not title:
+        return []
+    title_lower = title.lower()
+    found: set[str] = set()
+    for keyword, skills in TITLE_SKILL_MAP.items():
+        if keyword in title_lower:
+            found.update(skills)
+    return list(found)
+
+
+def extract_skills_v2(title: str, description: str) -> list[str]:
+    """组合提取：正常从 title+description 提取；description 过短则从 title 映射。"""
+    if not title:
+        title = ""
+    if not description or len(description) < 50:
+        return extract_skills_from_title(title)
+    return extract_skills(f"{title} {description[:3000]}")
+
+
 def update_db(db_path: Path, city: str | None = None, dry_run: bool = False):
     """批量提取并更新数据库。"""
     conn = sqlite3.connect(str(db_path))
@@ -195,14 +371,13 @@ def update_db(db_path: Path, city: str | None = None, dry_run: bool = False):
     updates = []
     for row in rows:
         jid, title, desc = row["id"], row["title"] or "", row["description"] or ""
-        text = f"{title} {desc[:3000]}"  # 用 title + 前 3000 字
-        skills = extract_skills(text)
+        skills = extract_skills_v2(title, desc)
+        skills_json = json.dumps(skills, ensure_ascii=False)
+        updates.append((skills_json, jid))
         stats["total"] += 1
         if skills:
             stats["has_skills"] += 1
             stats["avg_skills"] += len(skills)
-            if not dry_run:
-                updates.append((json.dumps(skills, ensure_ascii=False), jid))
         else:
             stats["no_skills"] += 1
 
@@ -221,10 +396,12 @@ def update_db(db_path: Path, city: str | None = None, dry_run: bool = False):
     print(f"  无技能: {stats['no_skills']}")
 
     # TOP 技能分布
-    if not dry_run and city == "成都":
+    if not dry_run:
         conn = sqlite3.connect(str(db_path))
         cur = conn.cursor()
-        cur.execute("SELECT skills FROM jobs WHERE city='成都' AND skills IS NOT NULL AND skills != '[]'")
+        where_clause = "WHERE city = ? AND" if city else "WHERE"
+        params = (city,) if city else ()
+        cur.execute(f"SELECT skills FROM jobs {where_clause} skills IS NOT NULL AND skills != '[]'", params)
         counter = Counter()
         for (s,) in cur.fetchall():
             try:
@@ -232,7 +409,8 @@ def update_db(db_path: Path, city: str | None = None, dry_run: bool = False):
                     counter[sk] += 1
             except:
                 pass
-        print(f"\n  成都技能 TOP 20:")
+        label = city or "全量"
+        print(f"\n  {label}技能 TOP 20:")
         for s, c in counter.most_common(20):
             print(f"    {s}: {c}")
         conn.close()
@@ -242,7 +420,7 @@ def update_db(db_path: Path, city: str | None = None, dry_run: bool = False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--city", type=str, default="成都")
+    parser.add_argument("--city", type=str, default=None, help="指定城市，不传则全量处理")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 

@@ -16,7 +16,7 @@ def render_trends(jobs: pd.DataFrame) -> None:
 
     real = jobs[jobs["publish_time"].notna()].copy()
     if len(real) >= 10:
-        real["publish_dt"] = pd.to_datetime(real["publish_time"], format="mixed", errors="coerce")
+        real["publish_dt"] = pd.to_datetime(real["publish_time"], format="mixed", errors="coerce", utc=True)
         real = real[real["publish_dt"].notna()]
         if len(real) < 10:
             st.info("有效发布日期不足 10 条，无法计算趋势。")

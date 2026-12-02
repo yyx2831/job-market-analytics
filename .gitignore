@@ -1,5 +1,6 @@
 .venv/
 __pycache__/
+.pycache/
 *.pyc
 .DS_Store
 
@@ -26,3 +27,8 @@ logs/
 .vscode/
 *.swp
 *.swo
+
+# Chrome CDP 采集运行时 profile（本地生成，勿入库）
+.chrome-cdp-profile/
+# SQLite WAL 共享内存文件
+data/processed/*.db-shm

@@ -1,5 +1,10 @@
 [server]
 headless = true
+runOnSave = false
+maxUploadSize = 200
+enableXsrfProtection = false
+enableCORS = false
+enableWebsocketCompression = true
 
 [browser]
 gatherUsageStats = false

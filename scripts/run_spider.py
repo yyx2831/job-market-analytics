@@ -266,16 +266,32 @@ def run_job51_mobile(
     t0 = time.monotonic()
     all_jobs: list[ParsedJob] = []
     failed_keywords: list[str] = []
+    zero_result_keywords: list[str] = []  # 采集成功但结果为0的关键词
+    kw_stats: list[dict] = []  # 每个关键词的采集统计
 
     for i, kw in enumerate(keywords):
         kw_limit = max(limit // len(keywords), 10)
         logger.info(f"  [{i+1}/{len(keywords)}] 关键词: {kw} (limit={kw_limit})")
+
+        kw_success = False
+        kw_job_count = 0
 
         for attempt in range(retries + 1):
             try:
                 jobs = mobile_51job_collect(keyword=kw, limit=kw_limit)
                 all_jobs.extend(jobs)
                 logger.info(f"    → {len(jobs)} 条")
+                kw_job_count = len(jobs)
+
+                # 采集成功但 0 条结果：额外重试一次（间隔更长）
+                if len(jobs) == 0 and attempt < retries:
+                    logger.warning(f"  {kw} 返回 0 条，等待 10s 后重试...")
+                    time.sleep(10)
+                    continue
+                elif len(jobs) == 0:
+                    zero_result_keywords.append(kw)
+
+                kw_success = True
                 break  # Success
             except Exception as e:
                 logger.error(f"  {kw} 第{attempt+1}次失败: {e}")
@@ -285,6 +301,11 @@ def run_job51_mobile(
                     time.sleep(backoff)
                 else:
                     failed_keywords.append(kw)
+
+        kw_stats.append({
+            "keyword": kw, "success": kw_success,
+            "count": kw_job_count, "retries_used": attempt,
+        })
 
         # ── checkpoint ──
         if checkpoint_file:
@@ -302,7 +323,22 @@ def run_job51_mobile(
 
     if failed_keywords:
         logger.warning(f"⚠ 失败关键词: {failed_keywords}")
-    logger.info(f"采集完成: {len(all_jobs)} 条 (失败 {len(failed_keywords)}), 耗时 {duration:.1f}s")
+    if zero_result_keywords:
+        logger.warning(f"⚠ 0 条结果关键词: {zero_result_keywords}")
+    logger.info(f"采集完成: {len(all_jobs)} 条 (失败 {len(failed_keywords)}, 0条 {len(zero_result_keywords)}), 耗时 {duration:.1f}s")
+
+    # ── 成功率统计 ──
+    total_kw = len(keywords)
+    success_kw = sum(1 for s in kw_stats if s["success"] and s["count"] > 0)
+    success_rate = success_kw / total_kw * 100 if total_kw > 0 else 0
+    logger.info(f"📊 成功率: {success_kw}/{total_kw} ({success_rate:.0f}%)")
+    if success_rate < 80:
+        logger.warning(f"⚠ 采集成功率低于 80% ({success_rate:.0f}%)，需关注！")
+
+    # ── 详细统计日志 ──
+    for s in kw_stats:
+        status = "✅" if s["success"] and s["count"] > 0 else ("⚠ 0条" if s["success"] else "❌")
+        logger.info(f"  {status} {s['keyword']:12s} {s['count']:3d} 条 (重试 {s['retries_used']})")
 
     if all_jobs:
         n = mobile_51job_save_db(all_jobs, db_path)

@@ -728,7 +728,7 @@ def batch_analyze(conn: sqlite3.Connection, limit: Optional[int] = None,
     """
     批量分析数据库中所有岗位（或指定数量）。
     """
-    query = "SELECT * FROM jobs WHERE 1=1"
+    query = "SELECT * FROM jobs WHERE is_active=1"
     params: List[Any] = []
 
     if city_filter:

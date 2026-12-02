@@ -324,7 +324,7 @@ def render_employers(jobs_all: pd.DataFrame) -> None:
 
     if "publish_time" in jobs.columns and not jobs.empty:
         jobs_dt = jobs.copy()
-        jobs_dt["publish_dt"] = pd.to_datetime(jobs_dt["publish_time"], format="mixed", errors="coerce")
+        jobs_dt["publish_dt"] = pd.to_datetime(jobs_dt["publish_time"], format="mixed", errors="coerce", utc=True)
         jobs_dt = jobs_dt[jobs_dt["publish_dt"].notna()]
 
         if not jobs_dt.empty and jobs_dt["publish_dt"].nunique() > 1:
@@ -431,7 +431,7 @@ def render_employers(jobs_all: pd.DataFrame) -> None:
     st.caption("按平均薪资将公司分为四档，分析各梯队特征")
 
     if not co_agg.empty and "平均薪资" in co_agg.columns:
-        sal_valid = co_agg.dropna(subset=["平均薪资"])
+        sal_valid = co_agg.dropna(subset=["平均薪资"]).copy()
         if len(sal_valid) >= 10:
             sal_valid["薪资梯队"] = pd.qcut(
                 sal_valid["平均薪资"], q=4,

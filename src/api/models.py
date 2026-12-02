@@ -76,6 +76,59 @@ class PredictResponse(BaseModel):
     confidence_interval: list[int] = Field(..., description="置信区间 [下界, 上界]")
     top_features: list[FeatureItem] = Field(..., description="TOP 特征重要性")
     monthly: str = Field(..., description="可读月薪，如 ¥18.5K/月")
+    quantiles: Optional[dict[str, int]] = Field(None, description="分位数预测 {P10, P25, P50, P75, P90}")
+    salary_range: Optional[str] = Field(None, description="合理薪资区间 P25~P75")
+    salary_range_90: Optional[str] = Field(None, description="90%置信区间 P10~P90")
+
+
+# ═════════════════════════════════════════════════════════════════════
+# Resume Match — 简历匹配
+# ═════════════════════════════════════════════════════════════════════
+
+class ResumeMatchRequest(BaseModel):
+    """简历匹配请求。"""
+    resume_text: str = Field(..., description="简历文本", min_length=10)
+    city: Optional[str] = Field(None, description="目标城市筛选")
+    top_k: int = Field(15, description="返回数量", ge=1, le=50)
+    use_semantic: bool = Field(False, description="是否启用语义匹配")
+
+class ResumeMatchItem(BaseModel):
+    """简历匹配岗位条目。"""
+    title: str
+    company_name: str
+    city: str
+    salary_avg: Optional[int] = None
+    match_score: float
+    skill_match_score: float
+    semantic_score: float
+    matched_skills: list[str]
+    missing_skills: list[str]
+
+class ResumeMatchResponse(BaseModel):
+    """简历匹配响应。"""
+    resume_skills: list[str]
+    matched_count: int
+    skill_coverage: float
+    recommendations: list[ResumeMatchItem]
+    top_missing_skills: list[dict]
+
+
+# ═════════════════════════════════════════════════════════════════════
+# Skill Gap — 技能差距分析
+# ═════════════════════════════════════════════════════════════════════
+
+class SkillGapRequest(BaseModel):
+    """技能差距分析请求。"""
+    resume_text: str = Field(..., description="简历文本", min_length=10)
+    target_city: str = Field("成都", description="目标城市")
+
+class SkillGapResponse(BaseModel):
+    """技能差距分析响应。"""
+    target_city: str
+    resume_skills: list[str]
+    top_skills_in_city: list[dict]
+    my_top_skills: list[dict]
+    missing_top_skills: list[dict]
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -110,6 +163,11 @@ class JobItem(BaseModel):
     industry: str
     company_size: str
     publish_time: str
+    salary_confidence: Optional[str] = Field(None, description="real/predicted/unknown")
+    quality_score: Optional[float] = Field(None, description="岗位质量分 0-100")
+    quality_grade: Optional[str] = Field(None, description="质量等级 A/B/C/D/E")
+    freshness_label: Optional[str] = Field(None, description="hot/recent/warm/stale/unknown")
+    freshness_days: Optional[int] = Field(None, description="距今天数")
 
 
 class SearchResponse(BaseModel):

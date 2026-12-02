@@ -15,7 +15,7 @@ import pandas as pd
 
 def load_jobs(conn: sqlite3.Connection) -> pd.DataFrame:
     """从 SQLite 加载全部岗位，按 publish_time 倒序。"""
-    return pd.read_sql_query("SELECT * FROM jobs ORDER BY publish_time DESC", conn)
+    return pd.read_sql_query("SELECT * FROM jobs WHERE is_active=1 ORDER BY publish_time DESC", conn)
 
 
 def load_skills(conn: sqlite3.Connection) -> pd.DataFrame:

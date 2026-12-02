@@ -26,7 +26,7 @@ def _load_chengdu(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql("""
         SELECT *
         FROM jobs
-        WHERE city = '成都'
+        WHERE is_active=1 AND city = '成都'
           AND salary_avg > 0
           AND salary_avg < 100000
     """, conn)
@@ -34,7 +34,7 @@ def _load_chengdu(conn: sqlite3.Connection) -> pd.DataFrame:
 
 def _load_chengdu_full(conn: sqlite3.Connection) -> pd.DataFrame:
     """加载成都全部数据（含无薪资记录）。"""
-    return pd.read_sql("SELECT * FROM jobs WHERE city = '成都'", conn)
+    return pd.read_sql("SELECT * FROM jobs WHERE is_active=1 AND city = '成都'", conn)
 
 
 def render_chengdu_special(db_path: str | Path) -> None:

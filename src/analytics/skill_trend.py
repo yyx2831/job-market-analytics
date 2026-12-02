@@ -37,7 +37,7 @@ def compute_skill_demand_trend(
 
     # 安全日期解析
     jobs = jobs.copy()
-    jobs["publish_dt"] = pd.to_datetime(jobs["publish_time"], format="mixed", errors="coerce")
+    jobs["publish_dt"] = pd.to_datetime(jobs["publish_time"], format="mixed", errors="coerce", utc=True)
     jobs = jobs[jobs["publish_dt"].notna()]
     if jobs.empty:
         return pd.DataFrame()

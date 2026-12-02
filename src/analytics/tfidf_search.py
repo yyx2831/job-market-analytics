@@ -68,7 +68,7 @@ def _build_index(db_path: Path = DB_PATH, force: bool = False):
     conn = sqlite3.connect(db_path)
     _JOBS_DF = pd.read_sql(
         """SELECT id, title, company_name, city, skills, salary_avg, salary_min, salary_max,
-                  experience, industry FROM jobs WHERE skills IS NOT NULL AND skills != ''""",
+                  experience, industry FROM jobs WHERE is_active=1 AND skills IS NOT NULL AND skills != ''""",
         conn,
     )
     conn.close()

@@ -1,140 +1,80 @@
-# 📊 城市岗位大数据分析平台 · TODO & Roadmap
+# TODO — Job Market Analytics
 
-> 最后更新: 2026-06-21 22:07
-> 版本: v1.4 (15 标签页仪表盘 + ML 预测 + 实时采集)
+## ✅ 已完成
 
----
+### Phase 1: 数据基础设施
+- [x] 51job 采集器 (web + mobile)
+- [x] 大厂采集器 (阿里/小米/美团/网易/字节/腾讯/百度)
+- [x] 数据清洗 (薪资/城市/日期/去重)
+- [x] SQLite 存储 11,600+ 岗位
+- [x] 每日自动采集 + 告警 (Cron 09:00)
+- [x] 每周数据健康检查 (Cron 周一 10:00)
+- [x] 采集监控 Tab
 
-## 📈 当前状态
+### Phase 2: 分析与可视化
+- [x] 19 Tab Streamlit 仪表盘 (多页重构)
+- [x] 8 张图表 (来源/城市/技能/薪资/经验/学历)
+- [x] Excel 导出 (6 Sheet)
+- [x] PDF 报告导出
+- [x] 技能词典 (80.6% 覆盖率)
+- [x] 语义搜索 (S-BERT + TF-IDF)
+- [x] 职位分类引擎
 
-| 指标 | 值 |
-|------|-----|
-| 总岗位数 | **3,529** 条 |
-| 覆盖城市 | 10+ 个 |
-| 数据来源 | 51job / Boss / 拉勾 / 猎聘 |
-| 仪表盘 | **15 个标签页** |
-| 测试覆盖 | 40/40 ✅ |
-| 定时采集 | 每日 9:00 (mobile_51job × 10 词) |
-| 数据质量 | salary_months 97%修复, publish_time 100%清洗, 0 条重复 |
+### Phase 3: ML 与 AI
+- [x] 薪资预测 v2 (多模型 + 分位数回归 + SHAP)
+- [x] 简历匹配 MVP (技能 + 语义)
+- [x] RAG 问答系统 (ChromaDB + Ollama + qwen2.5:7b)
+- [x] 岗位推荐引擎 (4 维度评分)
+- [x] 技能网络图 (NetworkX + Louvain 社区)
 
----
+### Phase 4: 工程化
+- [x] FastAPI REST API (10 端点)
+- [x] Docker + docker-compose
+- [x] GitHub Actions CI (Python 3.9 + 3.11)
+- [x] 测试覆盖 102 个 (API + ML + 数据库 + 采集 + 多页 + JD分析 + 公司画像 + 报告)
+- [x] requirements.txt 补全
+- [x] Streamlit @st.cache_data 缓存优化
+- [x] API 请求日志 (控制台 + 文件)
+- [x] Ollama 环境变量兼容 (OLLAMA_BASE_URL + OLLAMA_HOST)
 
-## ✅ 本次已完成 (2026-06-21 19:49~22:07)
+## 🔲 待做
 
-- [x] ① 薪资数据修复 — `salary_months` 822 条、`salary_avg` 818 条、`salary_unit` 1960 条
-- [x] ② `publish_time` 清洗 — 1,965 条脏值回填 `crawl_time`
-- [x] ③ 来源去重 — 删除 557 条重复 (同 source + 跨 source)
-- [x] ④ 全量关键词采集 — 100 条新增 (mobile_51job × 10 词)
-- [x] ⑤ 每日定时采集 — cron 每天 9:00 自动执行
-- [x] ⑦⑧ 技能网络 / 薪资追踪 — 确认已集成 (tab 7,8)
-- [x] ⑨ 薪资预测模型 — RandomForest R²=0.15 + Streamlit UI (tab 15)
-- [x] ⑩ 全量数据报告 — `reports/full_report_20260621.md`
+### 短期 (1-2 周)
+- [x] 简历匹配 UI 优化 (上传 PDF/Word 解析)
+- [x] 薪资预测模型持久化 (训练 → save → API 启动加载)
+- [x] API 限流 (slowapi: 搜索60/min, 预测30/min, 简历10/min)
+- [x] 模型自动重训练脚本 (weekly_retrain.py + cron 每周一 04:00)
+- [x] 数据质量报告 (健康分 + JSON摘要)
+- [x] 智能报告生成器 (Markdown + HTML, 整合 JD分析/公司画像/技能趋势/数据质量, CLI + Streamlit UI)
+- [x] API 增强 (overview/skills 端点 + Swagger 文档 + 技能解析修复)
+- [x] 测试修复 (job_pusher fixture 时间过期 → 全量 98 passed)
+- [x] **Phase 1: 大厂薪资预测补全** (5776条, 覆盖率42.9%→100%)
+- [x] **Phase 2: 模型特征增强** (R² 0.24→0.74, +is_big_tech/jd_length/skill_density)
+- [x] **Phase 2: 跨来源去重** (31条标记 is_active=0, 活跃9930条)
+- [x] **Phase 3: Streamlit缓存优化** (classify_dataframe 纳入 load_data 缓存)
+- [x] **百度招聘采集器** (HTML __INITIAL_DATA__ 解析, 213条, 10关键词×5城市)
+- [x] **Streamlit 多页应用重构** (pages/ 7页面 + shared_sidebar + 6模块页面)
+- [x] **Phase 1: 数据清洗增强** (industry 166→15种, experience 34→7档, company_size 14→6档)
+- [x] **Phase 1: 缺失字段补全** (education 41.1%→27.6%, industry 43.0%→21.2%)
+- [x] **Phase 1: 垃圾描述清洗** (1329条 mobile_51job 空描述清理, 覆盖率72.9%→73.7%)
+- [x] **Phase 2: 薪资模型 v2 重训** (清洗后全量重训, R²=0.454, MAE=¥3,562)
+- [x] **Phase 2: 模型持久化修复** (feature_selector save/load 补全, /api/predict 500 修复)
+- [x] **Agent 模块** (7工具 + Ollama tool calling + 多轮对话 + 多工具并行调用)
+- [x] **推荐增强** (最佳推荐岗位详细卡片: 匹配度/技能/链接/简介)
+- [ ] Boss/拉勾/猎聘反 WAF 采集 (已验证三平台均触发验证码, 当前不可行)
+- [ ] 51job/job51_mobile 无描述岗位补全 (已验证假URL/滑块验证, 当前不可行)
 
-### 新增/修改文件
+### 中期 (1-2 月)
+- [x] 岗位推送引擎 (订阅管理 + 去重 + 每日22:00自动推送)
+- [x] JD深度分析引擎 (隐藏技能提取 + 软技能 + 工作内容 + 职业路径规划)
+- [x] 公司画像引擎 (排行榜/画像/对比/行业洞察 + 质量标记)
+- [ ] 实时岗位推送 (WebSocket / 飞书 Bot)
+- [ ] 公司画像增强 (天眼查 API)
+- [ ] 多语言支持 (i18n)
+- [ ] 用户系统 + 收藏夹
 
-| 文件 | 大小 | 说明 |
-|------|------|------|
-| `scripts/clean_salary_data.py` | 5.3KB | 薪资三修复脚本 |
-| `scripts/clean_publish_time.py` | 2.9KB | publish_time 清洗脚本 |
-| `scripts/dedup_sources.py` | 5.5KB | 来源去重脚本 |
-| `scripts/generate_report.py` | 9.2KB | 全量 Markdown 报告生成器 |
-| `src/analytics/salary_predictor.py` | 11.5KB | ML 薪资预测引擎 |
-| `src/ui/salary_predictor.py` | 6.2KB | 预测 UI 标签页 |
-| `src/ui/__init__.py` | — | 新增 render_salary_predictor |
-| `app.py` | — | 新增第 15 个标签页 |
-| `reports/full_report_20260621.md` | 10KB | 综合数据报告 |
-
----
-
-## 🔜 待办 (优先级排序)
-
-### 🔴 高优先级
-
-- [ ] **⑭ README 更新** — 反映 15 标签页 + ML + 采集 cron 的新能力
-- [ ] **数据质量 v2** — TOP 高薪异常值过滤 (¥550K 等明显错误)
-- [ ] **采集稳健性** — 移动端 51job 反爬应对 (限速、重试、断点续传)
-
-### 🟡 中优先级
-
-- [ ] **⑪ 全球站点扩展** — LinkedIn / Indeed / Glassdoor (需评估可行性)
-- [ ] **⑫ API 服务化** — FastAPI 封装预测 + 查询接口
-- [ ] **⑬ 告警推送** — 薪资异动 / 新岗位推送 (Webhook/Email)
-- [ ] **高级 ML** — skill embedding + job matching 语义搜索
-- [ ] **采集扩展** — 猎聘 / Boss 直聘移动端采集
-
-### 🟢 低优先级
-
-- [ ] **⑭ ⑥ 低优先级数据源修复** — Boss/拉勾采集稳定化 (现仅有 46+74 条)
-- [ ] **Nginx + Docker 部署** — 生产环境容器化
-- [ ] **Grafana 监控面板** — 替代 Streamlit 的生产级方案
-
----
-
-## 📂 关键文件索引
-
-```
-/Users/yangyuxiao/codes/job-market-analytics/
-├── app.py                          # Streamlit 仪表盘入口 (15 标签页)
-├── data/processed/jobs.db          # SQLite 主数据库 (3,529 条)
-├── data/processed/salary_model.pkl # 薪资预测模型
-├── src/
-│   ├── analytics/
-│   │   ├── salary_predictor.py     # ML 薪资预测
-│   │   ├── llm_analyzer.py         # LLM 规则引擎
-│   │   ├── jd_analyzer.py          # JD 深度 NLP
-│   │   ├── skill_network.py        # 技能共现图分析
-│   │   ├── competitiveness.py      # 竞争力五维评分
-│   │   ├── salary_tracker.py       # 薪资历史追踪
-│   │   └── purchasing_power.py     # 购买力分析
-│   ├── ui/
-│   │   ├── salary_predictor.py     # ★NEW 薪资预测 UI
-│   │   ├── employers.py            # 雇主画像
-│   │   ├── recommender.py          # 智能推荐
-│   │   ├── competitiveness.py      # 竞争力计算
-│   │   ├── llm_prompts.py          # LLM Prompt 生成
-│   │   ├── llm_analysis.py         # LLM 分析结果
-│   │   ├── skill_network.py        # 技能网络图
-│   │   └── salary_trend.py         # 薪资趋势
-│   ├── nlp/
-│   │   ├── skill_extractor.py      # jieba + TF-IDF
-│   │   └── job_classifier.py       # 7 类关键词分类
-│   └── scraping/sources/
-│       └── mobile_51job.py         # 移动端 51job 采集器
-├── scripts/
-│   ├── run_spider.py               # 采集入口
-│   ├── clean_salary_data.py        # ★NEW
-│   ├── clean_publish_time.py       # ★NEW
-│   ├── dedup_sources.py            # ★NEW
-│   └── generate_report.py          # ★NEW
-├── reports/
-│   └── full_report_20260621.md     # ★NEW
-└── tests/                          # 40/40 ✅
-```
-
----
-
-## 🚀 快速命令
-
-```bash
-# 启动仪表盘
-cd /Users/yangyuxiao/codes/job-market-analytics
-source .venv/bin/activate
-streamlit run app.py
-
-# 手动采集 (mobile_51job × 10 词)
-python3 scripts/run_spider.py --source job51_mobile --all-keywords --limit-per-kw 30
-
-# 生成全量报告
-python3 scripts/generate_report.py > reports/full_report_$(date +%Y%m%d).md
-
-# 数据清洗
-python3 scripts/clean_salary_data.py --apply
-python3 scripts/clean_publish_time.py --apply
-python3 scripts/dedup_sources.py --apply
-
-# 运行测试
-python3 -m pytest tests/ -v
-
-# 查看 cron 状态
-openclaw cron list
-```
+### 长期
+- [ ] Elasticsearch 全文搜索引擎
+- [ ] Kubernetes 部署
+- [ ] 模型 A/B 测试框架
+- [ ] 数据仓库 (Snowflake/BigQuery)

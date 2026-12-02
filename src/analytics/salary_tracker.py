@@ -53,7 +53,7 @@ def snapshot_skill_salaries(conn: sqlite3.Connection, record_date: Optional[str]
         SELECT j.city, js.skill, j.salary_avg
         FROM jobs j
         JOIN job_skills js ON j.id = js.job_id
-        WHERE j.salary_avg IS NOT NULL
+        WHERE j.is_active=1 AND j.salary_avg IS NOT NULL
     """, conn)
 
     if df.empty:

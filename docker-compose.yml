@@ -8,9 +8,13 @@ services:
       - "8501:8501"
     volumes:
       - ./data:/app/data
+      - ./src/chroma_db:/app/src/chroma_db
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
+      - OLLAMA_HOST=http://ollama:11434
+    depends_on:
+      - ollama
     command: >
       streamlit run app.py
       --server.port=8501
@@ -26,14 +30,34 @@ services:
       - "8502:8502"
     volumes:
       - ./data:/app/data
+      - ./src/chroma_db:/app/src/chroma_db
     restart: unless-stopped
     environment:
       - TZ=Asia/Shanghai
+      - OLLAMA_HOST=http://ollama:11434
+    depends_on:
+      - ollama
     command: >
       uvicorn src.api.main:app
       --host 0.0.0.0
       --port 8502
       --workers 2
+
+  # ── Ollama 本地 LLM 服务（RAG 问答） ──
+  ollama:
+    image: ollama/ollama:latest
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    restart: unless-stopped
+    environment:
+      - TZ=Asia/Shanghai
+    # Mac: 无需 GPU；Linux: 可加 deploy.resources.devices
+    deploy:
+      resources:
+        reservations:
+          memory: 4G
 
   # ── Nginx 反向代理 ──
   nginx:
@@ -46,3 +70,6 @@ services:
       - streamlit
       - fastapi
     restart: unless-stopped
+
+volumes:
+  ollama_data:

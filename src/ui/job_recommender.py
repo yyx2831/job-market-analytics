@@ -8,10 +8,15 @@
 import pandas as pd
 import streamlit as st
 
+from src.ui.job_quality_badge import add_quality_columns, render_job_badges
+
 
 def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
     """渲染成都+远程岗位智能推荐标签页。"""
     from src.analytics.job_recommender import JobRecommenderV2, JobSeekerProfile
+
+    # 添加数据可信度列
+    jobs_all = add_quality_columns(jobs_all)
 
     st.subheader("🎯 岗位推荐（成都 · 远程）")
 
@@ -45,6 +50,7 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
             value=(15000, 25000),
             step=1000,
             format="%d",
+            key="job_rec_salary_range",
         )
 
         # 远程开关
@@ -52,12 +58,14 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
             "🌐 包含远程岗位",
             value=True,
             help="开启后同时推荐标注为远程/线上/全国的岗位",
+            key="job_rec_include_remote",
         )
 
         # 经验偏好
         experience_filter = st.selectbox(
             "📅 经验偏好",
             ["不限", "无需经验", "1-3年", "3-5年", "5-10年", "10年以上"],
+            key="job_rec_experience",
             index=0,
         )
 
@@ -65,16 +73,22 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
         st.markdown("#### 📊 评分维度")
         st.caption("技能匹配 40% | 薪资匹配 25% | 成长潜力 20% | 公司质量 15%")
 
+        # 数据质量筛选
+        st.markdown("#### 🛡️ 数据质量")
+        min_quality = st.slider("最低质量分", 0, 100, 0, key="job_rec_min_quality")
+        only_real_salary = st.toggle("仅真实薪资", value=False, key="job_rec_only_real_salary")
+        exclude_stale = st.toggle("排除 90 天以上过期岗位", value=False, key="job_rec_exclude_stale")
+
         # 高级权重调整
         w_skills = 0.40
         w_salary = 0.25
         w_growth = 0.20
         w_company = 0.15
         with st.expander("⚖️ 调整权重", expanded=False):
-            w_skills = st.slider("技能匹配", 0.1, 0.6, 0.40, 0.05)
-            w_salary = st.slider("薪资匹配", 0.1, 0.4, 0.25, 0.05)
-            w_growth = st.slider("成长潜力", 0.1, 0.4, 0.20, 0.05)
-            w_company = st.slider("公司质量", 0.1, 0.3, 0.15, 0.05)
+            w_skills = st.slider("技能匹配", 0.1, 0.6, 0.40, 0.05, key="job_rec_w_skills")
+            w_salary = st.slider("薪资匹配", 0.1, 0.4, 0.25, 0.05, key="job_rec_w_salary")
+            w_growth = st.slider("成长潜力", 0.1, 0.4, 0.20, 0.05, key="job_rec_w_growth")
+            w_company = st.slider("公司质量", 0.1, 0.3, 0.15, 0.05, key="job_rec_w_company")
             # 归一化
             total_w = w_skills + w_salary + w_growth + w_company
             w_skills /= total_w
@@ -95,8 +109,17 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
             weights={"skills": w_skills, "salary": w_salary, "growth": w_growth, "company": w_company},
         )
 
+        # 应用数据质量筛选
+        filtered_jobs = jobs_all.copy()
+        if "quality_score" in filtered_jobs.columns and min_quality > 0:
+            filtered_jobs = filtered_jobs[filtered_jobs["quality_score"] >= min_quality]
+        if only_real_salary and "salary_confidence" in filtered_jobs.columns:
+            filtered_jobs = filtered_jobs[filtered_jobs["salary_confidence"] == "real"]
+        if exclude_stale and "freshness_label" in filtered_jobs.columns:
+            filtered_jobs = filtered_jobs[filtered_jobs["freshness_label"].isin(["hot", "recent", "warm"])]
+
         with st.spinner("🔍 正在分析岗位池..."):
-            engine = JobRecommenderV2(jobs_all)
+            engine = JobRecommenderV2(filtered_jobs)
             results = engine.recommend(profile, top_k=30)
 
         if results.empty:
@@ -118,6 +141,13 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
             avg_score = results["final_score"].mean()
             st.metric("平均评分", f"{avg_score:.3f}")
 
+        # 合并质量列到结果
+        if "quality_score" in jobs_all.columns:
+            results = results.merge(
+                jobs_all[["id", "quality_score", "quality_grade", "salary_confidence", "freshness_label"]],
+                on="id", how="left"
+            )
+
         # ── 推荐列表 ──
         display_cols = {
             "title": "岗位名称",
@@ -126,6 +156,7 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
             "salary_avg": "月薪(元)",
             "experience": "经验",
             "industry": "行业",
+            "quality_score": "质量分",
             "final_score": "综合评分",
             "skill_score": "技能分",
             "salary_score": "薪资分",
@@ -137,17 +168,17 @@ def render_chengdu_recommender(jobs_all: pd.DataFrame) -> None:
 
         # 颜色映射
         def score_color(val):
-            if val >= 0.7:
+            if isinstance(val, (int, float)) and val >= 70:
                 return "background-color: #27ae60; color: white"
-            elif val >= 0.5:
+            elif isinstance(val, (int, float)) and val >= 50:
                 return "background-color: #2980b9; color: white"
-            elif val >= 0.3:
+            elif isinstance(val, (int, float)) and val >= 30:
                 return "background-color: #f39c12; color: white"
             return "background-color: #95a5a6; color: white"
 
         styled = results[list(available.keys())].rename(columns=available)
 
-        score_cols = ["综合评分", "技能分", "薪资分", "成长分", "公司分"]
+        score_cols = ["综合评分", "技能分", "薪资分", "成长分", "公司分", "质量分"]
         existing_score_cols = [c for c in score_cols if c in styled.columns]
 
         fmt_dict = {}

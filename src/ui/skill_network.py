@@ -252,7 +252,8 @@ def _render_network_plotly(
         edge_y.extend([y0, y1, None])
         edge_widths.append(max(0.5, (w / max_weight) * 5))
         # 同社区边用半透明色
-        if partition.get(u) == partition.get(v) >= 0:
+        pu, pv = partition.get(u), partition.get(v)
+        if pu is not None and pv is not None and pu == pv and pu >= 0:
             edge_colors.append("rgba(150,150,150,0.3)")
         else:
             edge_colors.append("rgba(200,200,200,0.15)")

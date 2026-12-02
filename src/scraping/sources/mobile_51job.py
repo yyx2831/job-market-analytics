@@ -158,7 +158,7 @@ class ParsedJob:
     company_size: str = ""
     city: str = ""
     district: str = ""
-    source: str = "job51"
+    source: str = "job51_mobile"
     tags: list = field(default_factory=list)
     raw_segments: list = field(default_factory=list)
 
@@ -375,33 +375,62 @@ def parse_snapshot(snapshot: str) -> list[ParsedJob]:
 # ── 采集核心 ───────────────────────────────────────────────────────
 
 async def _search_and_scroll_cdp(keyword: str, cdp_url: str, scrolls: int = 4) -> None:
-    """CDP: 搜索 + 滚动"""
+    """CDP: 搜索 + 滚动（含空结果重试）"""
     async with CdpClient(cdp_url) as cdp:
         sid = await cdp.get_51job_session()
 
-        await cdp.evaluate(f"""
-            (function() {{
-                var inp = document.querySelector('input[placeholder*="职位"]');
-                if (inp) {{
-                    inp.value = '{keyword}';
-                    inp.dispatchEvent(new Event('input', {{bubbles: true}}));
-                }}
-            }})()
-        """, sid)
-        await asyncio.sleep(0.5)
+        for attempt in range(3):
+            await cdp.evaluate(f"""
+                (function() {{
+                    var inp = document.querySelector('input[placeholder*="职位"]');
+                    if (inp) {{
+                        inp.value = '{keyword}';
+                        inp.dispatchEvent(new Event('input', {{bubbles: true}}));
+                    }}
+                }})()
+            """, sid)
+            await asyncio.sleep(0.5)
 
-        await cdp.evaluate("""
-            (function() {
-                var all = document.querySelectorAll('*');
-                for (var e of all) {
-                    if (e.textContent.trim() === '搜索' && e.className === 'search_btn') {
-                        e.click(); return 'clicked';
+            click_result = await cdp.evaluate("""
+                (function() {
+                    var all = document.querySelectorAll('*');
+                    for (var e of all) {
+                        if (e.textContent.trim() === '搜索' && e.className === 'search_btn') {
+                            e.click(); return 'clicked';
+                        }
                     }
-                }
-                return 'not_found';
-            })()
-        """, sid)
-        await asyncio.sleep(3)
+                    return 'not_found';
+                })()
+            """, sid)
+            clicked = click_result.get('result', {}).get('result', {}).get('value', '')
+            logger.debug("CDP attempt %d: search click = %s", attempt + 1, clicked)
+
+            # 等待搜索结果加载（递增等待）
+            wait_secs = 3 + attempt * 2
+            await asyncio.sleep(wait_secs)
+
+            # 检查是否有岗位结果（strong 标签数量）
+            check = await cdp.evaluate("""
+                (function() {
+                    var strongs = document.querySelectorAll('strong');
+                    var bodyLen = document.body.innerText.length;
+                    return JSON.stringify({strongs: strongs.length, bodyLen: bodyLen});
+                })()
+            """, sid)
+            check_val = check.get('result', {}).get('result', {}).get('value', '{}')
+            try:
+                import json as _json
+                info = _json.loads(check_val)
+            except Exception:
+                info = {"strongs": 0, "bodyLen": 0}
+
+            logger.debug("CDP attempt %d: strongs=%d, bodyLen=%d", attempt + 1, info.get('strongs', 0), info.get('bodyLen', 0))
+
+            if info.get('strongs', 0) >= 2:
+                break  # 搜索结果已加载
+            logger.warning("CDP attempt %d: 搜索结果未加载，重试...", attempt + 1)
+        else:
+            logger.warning("CDP: 3 次尝试后仍未检测到搜索结果")
 
         for i in range(scrolls):
             await cdp.evaluate(f"window.scrollBy(0, {600 + i * 200})", sid)

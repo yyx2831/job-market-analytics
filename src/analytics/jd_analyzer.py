@@ -1,554 +1,544 @@
-"""
-JD 自然语言深度分析 — 对岗位描述（description）做结构化提取。
+"""JD 深度分析引擎 — 从岗位描述中提取隐藏技能、软技能、工作内容。
 
-提取维度：
-  - 核心职责 (responsibilities): 分离出来的职责列表
-  - 技术要求 (requirements): 硬性技能要求列表
-  - 加分项 (preferred): 优先/加分条件
-  - 福利待遇 (benefits): 提取的福利描述
-  - 技术关键词密度 (tech_density): 技术词频/描述长度比值
-  - JD 结构完整性 (structure_score): 是否有职/要/福等章节
-  - 职能分类 (function_category): 研发/数据/产品/运维/管理等
-  - 目标画像 (candidate_profile): 经验/学历/语言等隐含要求
+功能:
+  1. JD 文本预处理（清洗/分句）
+  2. 技能实体提取（词典匹配 + TF-IDF 候选发现）
+  3. 软技能识别
+  4. 工作内容标签化
+  5. 技能共现矩阵 → 职业路径推理
+  6. 技能缺口分析（从初级到高级的技能演进路径）
+
+用法:
+  from src.analytics.jd_analyzer import JDAnalyzer
+  analyzer = JDAnalyzer(db_path)
+  result = analyzer.analyze_jd(job_id=12345)
+  path = analyzer.career_path("Python", current_skills=["Python","MySQL","Docker"])
 """
 
 from __future__ import annotations
 
+import json
 import re
-from typing import Dict, List, Optional, Tuple
-from collections import Counter
+import sqlite3
+from collections import Counter, defaultdict
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
 
+import numpy as np
+import pandas as pd
 
-# ═══════════════════════════════════════
-# 章节切分模式
-# ═══════════════════════════════════════
+# ── 扩展技能词典 ──────────────────────────────────────────────────────
 
-SECTION_MARKERS = {
-    'responsibilities': [
-        r'岗位职责[：:]', r'工作职责[：:]', r'职责描述[：:]',
-        r'工作内容[：:]', r'主要职责[：:]', r'Responsibilities',
-        r'Job\s*Description', r'主要工作[：:]', r'岗位描述[：:]',
-    ],
-    'requirements': [
-        r'任职要求[：:]', r'岗位要求[：:]', r'职位要求[：:]',
-        r'招聘要求[：:]', r'技能要求[：:]', r'Requirements',
-        r'Qualifications', r'任职资格[：:]', r'能力要求[：:]',
-    ],
-    'preferred': [
-        r'优先条件[：:]', r'加分项[：:]', r'优先考虑[：:]',
-        r'Preferred', r'有以下经验者优先', r'加分条件[：:]',
-        r'具有以下条件.*优先', r'Nice\s*to\s*Have',
-    ],
-    'benefits': [
-        r'福利待遇[：:]', r'公司福利[：:]', r'薪酬福利[：:]',
-        r'Benefits', r'我们提供[：:]', r'你将获得[：:]',
-        r'薪资福利[：:]', r'待遇[：:]', r'工作福利[：:]',
-        r'五险一金', r'年终奖', r'带薪年假',
-    ],
-    'about_company': [
-        r'公司介绍[：:]', r'关于我们[：:]', r'企业简介[：:]',
-        r'About\s*Us', r'公司简介[：:]', r'集团介绍[：:]',
-    ],
-}
-
-
-def split_sections(text: str) -> Dict[str, str]:
-    """
-    按章节切分 JD 文本。
-    返回 {section_name: content} 字典。
-    """
-    if not text:
-        return {}
-
-    sections: Dict[str, str] = {}
-    text_normalized = text.replace('\r\n', '\n').replace('\r', '\n')
-
-    # 统一合并连续空行
-    text_normalized = re.sub(r'\n{3,}', '\n\n', text_normalized)
-
-    # 找所有章节标记位置
-    markers: List[Tuple[str, int, int]] = []  # (section_name, start, end)
-    for section_name, patterns in SECTION_MARKERS.items():
-        for pat in patterns:
-            for m in re.finditer(pat, text_normalized, re.IGNORECASE):
-                markers.append((section_name, m.start(), m.end()))
-
-    if not markers:
-        # 没有明确章节标记，尝试按自然段划分
-        sections['_full'] = text_normalized
-        return sections
-
-    # 按位置排序
-    markers.sort(key=lambda x: x[1])
-
-    # 提取每个章节内容
-    for i, (name, start, end) in enumerate(markers):
-        # 找到下一个章节标记的位置
-        next_start = len(text_normalized)
-        for j in range(i + 1, len(markers)):
-            if markers[j][1] > end:
-                next_start = markers[j][1]
-                break
-
-        content = text_normalized[end:next_start].strip()
-        # 去除内容开头的标点符号和空白
-        content = re.sub(r'^[：:，,\s]+', '', content)
-
-        if name not in sections:
-            sections[name] = content
-        else:
-            sections[name] += '\n' + content
-
-    return sections
-
-
-# ═══════════════════════════════════════
-# 技术关键词密度分析
-# ═══════════════════════════════════════
-
-TECH_KEYWORDS_WEIGHTS = {
-    # 语言/框架
-    'Python': 1, 'Java': 1, 'Go': 1, 'Golang': 1, 'Rust': 1,
-    'C\+\+': 1, 'C#': 1, 'JavaScript': 1, 'TypeScript': 1, 'Kotlin': 1,
-    'Scala': 1, 'Swift': 1, 'Shell': 1, 'Bash': 1,
-    'Spring': 1, 'SpringBoot': 1, 'SpringCloud': 1,
-    'Django': 1, 'Flask': 1, 'FastAPI': 1,
-    'React': 1, 'Vue': 1, 'Angular': 1, 'Node\.js': 1,
-    'PyTorch': 1, 'TensorFlow': 1, 'Keras': 1,
-    # 中文框架
-    '微服务': 1, '分布式': 1.5, '高并发': 1.5, '多线程': 1,
-    # 基础设施
-    'Kubernetes': 1.5, 'K8s': 1.5, 'Docker': 1.5,
-    'Terraform': 1.5, 'Helm': 1.5, 'Ansible': 1.5,
-    'MySQL': 1, 'PostgreSQL': 1, 'MongoDB': 1, 'Redis': 1,
-    'Kafka': 1.5, 'RabbitMQ': 1, 'Elasticsearch': 1.5,
-    'Spark': 1.5, 'Flink': 1.5, 'Hadoop': 1,
-    'Nginx': 1, 'Tomcat': 1, 'Jenkins': 1, 'GitLab': 1,
-    'Zookeeper': 1, 'Etcd': 1, 'Consul': 1,
-    # 中文基础设施
-    '容器': 1, '容器化': 1.5, '云原生': 1.5,
-    '消息队列': 1, '缓存': 1, '数据库': 1,
-    '负载均衡': 1, '服务发现': 1, '配置中心': 1,
-    '持续集成': 1, '持续部署': 1, '灰度发布': 1,
+# 从 JD 中发现的隐藏技能（补充 skill_extractor.py 的 KNOWN_SKILLS）
+EXTENDED_SKILLS: dict[str, list[str]] = {
+    # 编程语言
+    "Python": ["python", "py3", "cpython"],
+    "Java": ["java", "jdk", "jvm"],
+    "Go": ["go", "golang", "go语言"],
+    "C++": ["c++", "cpp", "c/c++"],
+    "Rust": ["rust", "rust语言"],
+    "Kotlin": ["kotlin"],
+    "Scala": ["scala"],
+    "TypeScript": ["typescript", "ts"],
+    "JavaScript": ["javascript", "js", "es6"],
+    "PHP": ["php", "laravel", "thinkphp"],
+    "Shell": ["shell", "bash", "sh脚本"],
+    "SQL": ["sql", "t-sql", "pl/sql"],
+    # 前端
+    "React": ["react", "reactjs", "react.js", "hooks"],
+    "Vue": ["vue", "vue.js", "vue3", "vuex", "pinia"],
+    "Angular": ["angular", "ng"],
+    "Next.js": ["next.js", "nextjs", "next"],
+    "HTML/CSS": ["html", "css", "html5", "css3", "sass", "less", "tailwind"],
+    "Webpack": ["webpack", "vite", "rollup"],
+    "Node.js": ["node.js", "nodejs", "node", "express", "koa", "nest.js", "nestjs"],
+    "小程序": ["小程序", "微信小程序", "uni-app", "taro"],
+    # 后端框架
+    "Spring": ["spring", "spring boot", "springboot", "spring cloud", "springcloud", "ioc", "aop"],
+    "Django": ["django", "drf", "django rest"],
+    "FastAPI": ["fastapi", "fast api"],
+    "Flask": ["flask"],
+    "MyBatis": ["mybatis", "mybatis-plus"],
+    "gRPC": ["grpc", "protobuf", "proto"],
+    "GraphQL": ["graphql", "apollo"],
+    "RESTful": ["restful", "rest api", "restful api"],
+    # 数据库
+    "MySQL": ["mysql", "innodb"],
+    "PostgreSQL": ["postgresql", "postgres", "pg"],
+    "MongoDB": ["mongodb", "mongo"],
+    "Redis": ["redis", "缓存"],
+    "Elasticsearch": ["elasticsearch", "es", "elastic"],
+    "ClickHouse": ["clickhouse", "ck"],
+    "Oracle": ["oracle", "plsql"],
+    "TiDB": ["tidb"],
+    "Doris": ["doris", "apache doris"],
+    "HBase": ["hbase"],
+    "Neo4j": ["neo4j", "图数据库"],
+    # 大数据
+    "Hadoop": ["hadoop", "hdfs", "mapreduce"],
+    "Spark": ["spark", "pyspark", "spark sql"],
+    "Flink": ["flink", "flink sql"],
+    "Kafka": ["kafka", "消息队列"],
+    "Hive": ["hive", "hql"],
+    "Airflow": ["airflow", "dag"],
+    "Pulsar": ["pulsar"],
+    "数据仓库": ["数据仓库", "数仓", "olap", "oltp", "维度建模"],
+    "ETL": ["etl", "数据清洗", "数据集成"],
     # AI/ML
-    'AI': 2, '人工智能': 2, 'LLM': 2, '大模型': 2,
-    'LangChain': 2, 'LlamaIndex': 2,
-    'RAG': 2, 'Agent': 2, 'Transformer': 2, 'BERT': 2,
-    'GPT': 2, 'ChatGPT': 2,
-    '深度学习': 2, '机器学习': 2, '模型训练': 2,
-    'NLP': 2, '自然语言处理': 2, 'CV': 2, '计算机视觉': 2,
-    '推荐系统': 2, '强化学习': 2, '强化': 2,
-    'MLOps': 2, 'CUDA': 2, 'ONNX': 2, 'TensorRT': 2,
-    '微调': 2, '预训练': 2, '向量数据库': 2,
-    '生成式': 2, 'GAN': 2, 'Diffusion': 2,
-    'AIGC': 2, '多模态': 2, '视觉': 1,
-    # 中文AI
-    '算法': 2, '推理': 1.5, '模型压缩': 1.5, '量化': 1.5,
-    # 云/大数据
-    'AWS': 1, 'Azure': 1, 'GCP': 1, '阿里云': 1, '腾讯云': 1,
-    '华为云': 1, 'Serverless': 1,
-    'CI.*CD': 1, 'DevOps': 1, 'SRE': 1,
-    '数据湖': 1.5, '数据仓库': 1.5, '数仓': 1.5,
-    '流计算': 1.5, '实时计算': 1.5, '离线数仓': 1,
-    'Hive': 1, 'HBase': 1, 'Presto': 1, 'ClickHouse': 1.5,
-    'Doris': 1, 'StarRocks': 1, 'TiDB': 1,
-    # 测试/QA
-    '自动化测试': 1, 'Selenium': 1, 'JMeter': 1,
-    'Appium': 1, 'Pytest': 1, 'JUnit': 1,
+    "深度学习": ["深度学习", "deep learning", "神经网络", "cnn", "rnn", "lstm"],
+    "机器学习": ["机器学习", "machine learning", "ml"],
+    "NLP": ["nlp", "自然语言处理", "文本分类", "命名实体识别", "ner", "文本生成"],
+    "CV": ["cv", "计算机视觉", "目标检测", "图像识别", "ocr", "图像分割"],
+    "PyTorch": ["pytorch", "torch"],
+    "TensorFlow": ["tensorflow", "tf", "tf2"],
+    "Keras": ["keras"],
+    "Transformer": ["transformer", "attention", "bert", "gpt", "self-attention"],
+    "LLM": ["llm", "大模型", "大语言模型", "chatgpt", "gpt-4", "glm", "llama"],
+    "RAG": ["rag", "检索增强", "检索增强生成"],
+    "AIGC": ["aigc", "生成式ai", "生成式人工智能"],
+    "LangChain": ["langchain", "langchain.ai"],
+    "向量数据库": ["向量数据库", "chroma", "pinecone", "milvus", "weaviate", "faiss"],
+    "推荐系统": ["推荐系统", "协同过滤", "召回", "排序", "ctr"],
+    "强化学习": ["强化学习", "reinforcement learning", "rl", "rlhf", "ppo"],
+    # DevOps/云
+    "Docker": ["docker", "容器化", "容器"],
+    "Kubernetes": ["kubernetes", "k8s", "helm", "istio", "服务网格"],
+    "CI/CD": ["ci/cd", "jenkins", "gitlab ci", "github actions", "流水线"],
+    "Terraform": ["terraform", "iac"],
+    "AWS": ["aws", "ec2", "s3", "lambda", "eks"],
+    "阿里云": ["阿里云", "ecs", "oss", "ack", "ram"],
+    "Azure": ["azure", "aks"],
+    "GCP": ["gcp", "gke"],
+    "Prometheus": ["prometheus", "grafana", "监控"],
+    "Nginx": ["nginx", "负载均衡"],
+    "Linux": ["linux", "shell脚本", "centos", "ubuntu"],
+    # 数据分析
+    "数据分析": ["数据分析", "数据洞察", "商业分析"],
+    "数据挖掘": ["数据挖掘", "data mining"],
+    "数据可视化": ["数据可视化", "tableau", "power bi", "superset", "echarts"],
+    "BI": ["bi", "商业智能", "finebi", "finereport"],
+    "Pandas": ["pandas", "dataframe"],
+    "NumPy": ["numpy", "ndarray"],
+    "Scikit-learn": ["scikit-learn", "sklearn", "机器学习框架"],
+    "Statsmodels": ["statsmodels", "统计建模"],
+    # 测试
+    "自动化测试": ["自动化测试", "selenium", "appium", "playwright", "cypress"],
+    "性能测试": ["性能测试", "jmeter", "loadrunner", "压测"],
+    "pytest": ["pytest", "unittest", "mock"],
+    # 项目管理
+    "项目管理": ["项目管理", "pmp", "prince2"],
+    "敏捷开发": ["敏捷", "scrum", "kanban", "敏捷开发"],
+    "需求分析": ["需求分析", "需求管理", "prd"],
+    # 其他
+    "微服务": ["微服务", "microservice", "service mesh"],
+    "高并发": ["高并发", "高可用", "高吞吐"],
+    "分布式": ["分布式", "分布式系统", "一致性", "cap"],
+    "算法": ["算法", "数据结构", "leetcode"],
+    "网络安全": ["网络安全", "渗透测试", "waf", "ids/ips"],
+}
+
+# 软技能词典
+SOFT_SKILLS: dict[str, list[str]] = {
+    "沟通能力": ["沟通", "表达", "协作", "团队合作", "跨部门"],
+    "学习能力": ["学习能力", "快速学习", "自驱", "自我驱动", "好奇心"],
+    "问题解决": ["问题解决", "排查", "定位", "分析问题", "解决问题"],
+    "责任心": ["责任心", "负责", "担当", "owner"],
+    "抗压能力": ["抗压", "压力", "高强度", "deadline"],
+    "创新思维": ["创新", "创新性", "创造性", "创新思维"],
+    "领导力": ["领导", "带领团队", "管理团队", "团队建设", "梯队建设"],
+    "逻辑思维": ["逻辑", "逻辑思维", "抽象", "结构化思维"],
+    "结果导向": ["结果导向", "目标导向", "交付", "落地"],
+    "文档能力": ["文档", "技术文档", "撰写", "专利", "论文"],
+}
+
+# 工作内容标签
+JOB_ACTIVITIES: dict[str, list[str]] = {
+    "系统设计": ["系统设计", "架构设计", "技术方案", "概要设计", "详细设计"],
+    "编码开发": ["编码", "开发", "实现", "编写代码", "功能开发"],
+    "性能优化": ["性能优化", "调优", "性能调优", "慢查询", "优化响应"],
+    "代码审查": ["代码审查", "code review", "cr"],
+    "技术选型": ["技术选型", "技术评估", "方案对比"],
+    "需求评审": ["需求评审", "需求分析", "需求拆解"],
+    "线上运维": ["运维", "线上", "故障", "值班", "oncall", "on-call"],
+    "数据建模": ["数据建模", "维度建模", "数据模型", "表设计"],
+    "模型训练": ["模型训练", "训练", "微调", "fine-tune", "fine tune", "对齐"],
+    "数据采集": ["数据采集", "爬虫", "数据抓取", "爬取"],
+    "数据清洗": ["数据清洗", "数据预处理", "特征工程"],
+    "报表开发": ["报表", "dashboard", "看板", "bi报表"],
+    "接口开发": ["接口", "api", "接口文档", "swagger"],
+    "测试保障": ["测试", "质量保障", "qa", "缺陷"],
+    "项目管理": ["项目管理", "进度", "里程碑", "排期", "风险管理"],
+    "技术分享": ["技术分享", "培训", "指导", "mentor", "导师"],
+    "跨团队协作": ["跨团队", "跨部门", "协作"],
+    "文档编写": ["文档", "技术文档", "设计文档", "用户文档"],
 }
 
 
-def compute_tech_density(text: str) -> Dict:
-    """
-    计算技术关键词密度。
-    返回 {density, keywords_found, unique_count, total_weight}。
-    """
-    if not text:
-        return {'density': 0, 'keywords_found': {}, 'unique_count': 0, 'total_weight': 0}
+class JDAnalyzer:
+    """JD 深度分析引擎。"""
 
-    text_lower = text.lower()
-    keywords_found: Dict[str, int] = {}
-    total_weight = 0.0
+    def __init__(self, db_path: str | Path):
+        self.db_path = Path(db_path)
+        self._cooccurrence: Optional[dict[str, dict[str, int]]] = None
+        self._skill_freq: Optional[Counter] = None
 
-    for keyword, weight in TECH_KEYWORDS_WEIGHTS.items():
-        kw_lower = keyword.lower()
-        # 对纯英文关键词使用 word boundary，中英文混合不使用
-        if re.match(r'^[a-zA-Z]', kw_lower):
-            count = len(re.findall(r'(?i)\b' + re.escape(kw_lower) + r'\b', text))
-        else:
-            count = len(re.findall(re.escape(kw_lower), text_lower))
-        if count > 0:
-            keywords_found[keyword] = count
-            total_weight += count * weight
+    # ── 单条 JD 分析 ──────────────────────────────────────────────
 
-    # 密度 = 加权总分 / (文本字符数/1000)，标准化到每千字
-    density = total_weight / (max(len(text), 100) / 1000)
+    def analyze_jd(self, job_id: int) -> dict[str, Any]:
+        """分析单条岗位的 JD。"""
+        conn = sqlite3.connect(str(self.db_path))
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+        conn.close()
 
-    return {
-        'density': round(density, 2),
-        'keywords_found': keywords_found,
-        'unique_count': len(keywords_found),
-        'total_weight': round(total_weight, 1),
-    }
+        if not row:
+            return {"error": f"Job {job_id} not found"}
 
+        job = dict(row)
+        desc = job.get("description") or ""
+        title = job.get("title") or ""
+        skills_raw = job.get("skills") or ""
 
-# ═══════════════════════════════════════
-# 职能分类
-# ═══════════════════════════════════════
+        # 解析已有技能
+        try:
+            existing_skills = json.loads(skills_raw) if skills_raw else []
+        except (json.JSONDecodeError, TypeError):
+            existing_skills = [s.strip() for s in skills_raw.split(",") if s.strip()]
 
-FUNCTION_PATTERNS = {
-    'AI/算法': [
-        r'\b(算法|机器学习|深度学习|AI|LLM|NLP|CV|大模型|Agent|RAG|PyTorch|TensorFlow)\b',
-        r'\b(数据科学|Data\s*Scientist|人工智能|Computer\s*Vision)\b',
-    ],
-    '数据': [
-        r'\b(数据分析|数据工程师|数据仓库|ETL|BI|商业智能|数仓)\b',
-        r'\b(Data\s*Engineer|Data\s*Analyst|大数据)\b',
-    ],
-    '后端开发': [
-        r'\b(后端|服务端|Java\s*开发|Python\s*开发|Go\s*开发|C\+\+\s*开发)\b',
-        r'\b(Backend|Server|Spring|Django|FastAPI|微服务)\b',
-    ],
-    '前端/客户端': [
-        r'\b(前端|Web\s*前端|React|Vue|Angular|小程序|iOS|Android|Flutter)\b',
-        r'\b(移动端|客户端|H5|网页)\b',
-    ],
-    '测试': [
-        r'\b(测试|QA|质量|自动化测试|性能测试|安全测试)\b',
-    ],
-    '运维/DevOps': [
-        r'\b(运维|DevOps|SRE|Kubernetes|Docker|CI|CD|云平台)\b',
-        r'\b(系统管理|网络工程师|安全工程师)\b',
-    ],
-    '产品': [
-        r'\b(产品经理|产品设计|产品运营|Product\s*Manager|PO)\b',
-    ],
-    '管理': [
-        r'\b(技术经理|项目经理|Team\s*Lead|技术总监|CTO|架构师)\b',
-        r'\b(项目主管|研发经理|部门经理)\b',
-    ],
-    '嵌入式/硬件': [
-        r'\b(嵌入式|单片机|ARM|FPGA|硬件|IoT|物联网|驱动)\b',
-    ],
-    '其他': [],
-}
+        # 从 JD 中提取技能
+        text = f"{title} {desc}"
+        found_skills = self._extract_skills_from_text(text)
+        soft_skills = self._extract_soft_skills(text)
+        activities = self._extract_activities(text)
 
+        # 合并技能（已有 + JD 发现的）
+        all_skills = set(existing_skills)
+        new_skills = []
+        for skill in found_skills:
+            if skill not in all_skills:
+                new_skills.append(skill)
+                all_skills.add(skill)
 
-def classify_function(title: str, description: Optional[str]) -> Tuple[str, float]:
-    """
-    根据标题（主信号）和描述（辅信号）分类职能方向。
-    返回 (category, confidence)。
-    """
-    title_lower = (title or '').lower()
-    desc_lower = (description or '').lower()
+        # 薪资信息
+        salary = job.get("salary_text") or ""
+        if not salary and job.get("salary_avg"):
+            salary = f"¥{job['salary_avg']/1000:.0f}K/月"
 
-    # 标题权重 > 描述权重
-    scores: Dict[str, float] = {}
-
-    for category, patterns in FUNCTION_PATTERNS.items():
-        if category == '其他':
-            continue
-        score = 0.0
-        for pat in patterns:
-            # 标题匹配权重 ×3
-            title_matches = len(re.findall(pat, title_lower))
-            score += title_matches * 3
-            # 描述匹配权重 ×1
-            desc_matches = len(re.findall(pat, desc_lower))
-            score += desc_matches * 1
-        if score > 0:
-            scores[category] = score
-
-    if not scores:
-        # 兜底：基于标题关键词
-        simple_patterns = {
-            'AI/算法': r'(算法|AI|机器学习|深度学习|大模型|NLP|CV|视觉|语音)',
-            '数据': r'(数据|数仓|BI|ETL|报表)',
-            '后端开发': r'(后端|服务端|java|python|golang|go\s|C\+\+|php|ruby|\.net)',
-            '前端/客户端': r'(前端|web|react|vue|angular|ios|android|小程序|H5|flutter)',
-            '测试': r'(测试|QA|质量)',
-            '运维/DevOps': r'(运维|devops|sre|平台|基础设施|安全)',
-            '产品': r'(产品经理|产品设计|产品|PO)',
-            '管理': r'(经理|主管|总监|Lead|team\s*lead|负责人)',
-            '嵌入式/硬件': r'(嵌入式|单片机|arm|fpga|硬件|IoT|驱动|firmware)',
+        return {
+            "job_id": job_id,
+            "title": title,
+            "company": job.get("company_name", ""),
+            "city": job.get("city", ""),
+            "salary": salary,
+            "experience": job.get("experience", ""),
+            "education": job.get("education", ""),
+            "existing_skills": existing_skills,
+            "jd_extracted_skills": found_skills,
+            "new_skills_from_jd": new_skills,
+            "all_skills": sorted(all_skills),
+            "soft_skills": soft_skills,
+            "activities": activities,
+            "jd_length": len(desc),
+            "jd_summary": self._summarize_jd(desc),
         }
-        for cat, pat in simple_patterns.items():
-            if re.search(pat, title_lower):
-                return cat, 0.6
-        return '其他', 0.0
 
-    best = max(scores, key=scores.get)
-    total = sum(scores.values())
-    confidence = scores[best] / total if total > 0 else 0
+    # ── 批量分析 ──────────────────────────────────────────────────
 
-    return best, round(confidence, 2)
+    def batch_analyze(self, city: str | None = None, source: str | None = None,
+                      limit: int = 500) -> dict[str, Any]:
+        """批量分析 JD，构建技能共现矩阵。"""
+        conn = sqlite3.connect(str(self.db_path))
 
+        clauses = ["is_active=1", "description IS NOT NULL AND description != ''"]
+        params: list[Any] = []
+        if city:
+            clauses.append("city = ?")
+            params.append(city)
+        if source:
+            clauses.append("source = ?")
+            params.append(source)
 
-# ═══════════════════════════════════════
-# 目标画像提取
-# ═══════════════════════════════════════
+        sql = f"""
+            SELECT id, title, description, skills, city, salary_avg, experience, education
+            FROM jobs WHERE {' AND '.join(clauses)}
+            ORDER BY crawl_time DESC LIMIT ?
+        """
+        params.append(limit)
 
+        rows = conn.execute(sql, params).fetchall()
+        conn.close()
 
-def extract_candidate_profile(description: str) -> Dict[str, Optional[str]]:
-    """
-    从 JD 描述中提取目标候选人画像。
-    """
-    if not description:
-        return {}
+        # 提取所有 JD 的技能
+        all_skills_per_job: list[set[str]] = []
+        all_activities: Counter = Counter()
+        all_soft_skills: Counter = Counter()
+        skill_counter: Counter = Counter()
 
-    profile: Dict[str, Optional[str]] = {}
+        for row in rows:
+            text = f"{row[1]} {row[2]}"
+            skills = set(self._extract_skills_from_text(text))
 
-    # 学历
-    edu_patterns = [
-        (r'(硕士|研究生|博士)', '硕士及以上'),
-        (r'本[科科学]', '本科'),
-        (r'大专|专科', '大专'),
-        (r'(学历不限|无学历)', '不限'),
-    ]
-    for pat, level in edu_patterns:
-        if re.search(pat, description):
-            profile['expected_education'] = level
-            break
-    if 'expected_education' not in profile:
-        profile['expected_education'] = '未明确'
+            # 合并已有技能
+            try:
+                existing = json.loads(row[3]) if row[3] else []
+                skills.update(s.strip() for s in existing if s.strip())
+            except (json.JSONDecodeError, TypeError):
+                pass
 
-    # 经验年限
-    exp_matches = re.findall(r'(\d+)[-~至到]*(\d+)?\s*年(以上|经验|工作)', description)
-    if exp_matches:
-        years = []
-        for m in exp_matches:
-            if m[1]:
-                years.append((int(m[0]) + int(m[1])) / 2)
+            all_skills_per_job.append(skills)
+            for s in skills:
+                skill_counter[s] += 1
+
+            for act in self._extract_activities(text):
+                all_activities[act] += 1
+
+            for ss in self._extract_soft_skills(text):
+                all_soft_skills[ss] += 1
+
+        # 构建共现矩阵
+        cooccurrence: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+        for skills_set in all_skills_per_job:
+            skills_list = sorted(skills_set)
+            for i, s1 in enumerate(skills_list):
+                for s2 in skills_list[i+1:]:
+                    cooccurrence[s1][s2] += 1
+                    cooccurrence[s2][s1] += 1
+
+        self._cooccurrence = {k: dict(v) for k, v in cooccurrence.items()}
+        self._skill_freq = skill_counter
+
+        # TOP 技能
+        top_skills = skill_counter.most_common(50)
+
+        # 薪资-技能关联
+        skill_salary: dict[str, list[float]] = defaultdict(list)
+        conn = sqlite3.connect(str(self.db_path))
+        for row in rows:
+            skills = set(self._extract_skills_from_text(f"{row[1]} {row[2]}"))
+            try:
+                existing = json.loads(row[3]) if row[3] else []
+                skills.update(s.strip() for s in existing if s.strip())
+            except (json.JSONDecodeError, TypeError):
+                pass
+
+            salary = row[5]
+            if salary and salary > 0:
+                for s in skills:
+                    skill_salary[s].append(salary)
+        conn.close()
+
+        skill_avg_salary = {
+            s: round(np.mean(sals), 0)
+            for s, sals in skill_salary.items()
+            if len(sals) >= 5  # 至少 5 个样本
+        }
+        top_salary_skills = sorted(skill_avg_salary.items(), key=lambda x: x[1], reverse=True)[:20]
+
+        return {
+            "total_analyzed": len(rows),
+            "skill_frequency": top_skills,
+            "skill_cooccurrence": {k: dict(sorted(v.items(), key=lambda x: x[1], reverse=True)[:10])
+                                    for k, v in list(cooccurrence.items())[:50]},
+            "top_activities": all_activities.most_common(15),
+            "top_soft_skills": all_soft_skills.most_common(10),
+            "top_salary_skills": top_salary_skills,
+        }
+
+    # ── 职业路径规划 ──────────────────────────────────────────────
+
+    def career_path(self, direction: str = "Python",
+                    current_skills: list[str] | None = None,
+                    target_salary: int = 0) -> dict[str, Any]:
+        """基于技能共现矩阵推理职业路径。
+
+        Args:
+            direction: 方向关键词（如 "Python", "数据", "前端"）
+            current_skills: 当前已有技能
+            target_salary: 目标月薪（0=不限）
+
+        Returns:
+            职业路径建议
+        """
+        if current_skills is None:
+            current_skills = []
+
+        # 如果没有预计算的共现矩阵，现场计算
+        if self._cooccurrence is None or self._skill_freq is None:
+            self.batch_analyze(city="成都", limit=1000)
+
+        current_set = {s.lower() for s in current_skills}
+
+        # 找到方向相关的高频技能
+        # 1. 先找直接包含方向关键词的技能
+        direction_skills = []
+        for skill, freq in self._skill_freq.most_common(200):
+            if direction.lower() in skill.lower():
+                direction_skills.append((skill, freq))
+
+        # 2. 通过共现矩阵扩展：找到与方向技能共现最强的技能
+        if direction_skills:
+            expanded = set(s[0] for s in direction_skills)
+            for skill, _ in direction_skills[:5]:
+                if skill in self._cooccurrence:
+                    for related, cnt in sorted(self._cooccurrence[skill].items(),
+                                               key=lambda x: x[1], reverse=True)[:15]:
+                        expanded.add(related)
+            # 从全局频率中取这些扩展技能的频率
+            for skill in expanded:
+                if skill not in dict(direction_skills) and skill in self._skill_freq:
+                    direction_skills.append((skill, self._skill_freq[skill]))
+
+        # 3. 如果还是太少，用全局 TOP 技能补全
+        if len(direction_skills) < 10:
+            existing = set(s[0] for s in direction_skills)
+            for skill, freq in self._skill_freq.most_common(30):
+                if skill not in existing:
+                    direction_skills.append((skill, freq))
+                    existing.add(skill)
+
+        # 分类：已有 vs 缺失
+        have = []
+        missing = []
+        for skill, freq in direction_skills:
+            if skill.lower() in current_set:
+                have.append({"skill": skill, "frequency": freq})
             else:
-                years.append(float(m[0]))
-        profile['expected_experience_years'] = f'{min(years):.0f}-{max(years):.0f}年'
-    else:
-        if re.search(r'(应届|毕业生|无需经验|不限经验)', description):
-            profile['expected_experience_years'] = '应届/不限'
-        else:
-            profile['expected_experience_years'] = '未明确'
+                # 找共现最高的技能
+                related = []
+                if skill in self._cooccurrence:
+                    related = sorted(self._cooccurrence[skill].items(),
+                                     key=lambda x: x[1], reverse=True)[:5]
+                missing.append({
+                    "skill": skill,
+                    "frequency": freq,
+                    "co_occurs_with": related,
+                })
 
-    # 英语要求
-    if re.search(r'(英语|英文|CET[- ]?[46]|雅思|托福|TEM[- ]?[48])', description):
-        profile['english_required'] = '是'
-    else:
-        profile['english_required'] = '否'
+        # 推荐学习路径（按共现强度排序）
+        learning_path = []
+        for m in missing[:10]:
+            # 计算与已有技能的共现强度
+            overlap_score = 0
+            for h in current_skills:
+                if h in self._cooccurrence and m["skill"] in self._cooccurrence[h]:
+                    overlap_score += self._cooccurrence[h][m["skill"]]
+            learning_path.append({
+                "skill": m["skill"],
+                "frequency": m["frequency"],
+                "overlap_with_current": overlap_score,
+                "priority": "高" if overlap_score > 5 else ("中" if overlap_score > 0 else "低"),
+            })
 
-    # 团队管理
-    if re.search(r'(带团队|管理团队|团队管理|管理经验|带队)', description):
-        profile['management_required'] = '是'
-    else:
-        profile['management_required'] = '否'
+        learning_path.sort(key=lambda x: (x["overlap_with_current"], x["frequency"]), reverse=True)
 
-    # 开源/社区
-    if re.search(r'(开源|GitHub|社区|技术博客|技术分享|演讲)', description):
-        profile['oss_participation'] = '加分'
-    else:
-        profile['oss_participation'] = '未提及'
+        return {
+            "direction": direction,
+            "current_skills": current_skills,
+            "market_top_skills": direction_skills[:15],
+            "skills_you_have": have,
+            "skills_to_learn": learning_path[:8],
+            "total_market_skills": len(direction_skills),
+            "coverage_pct": round(len(have) / max(len(direction_skills), 1) * 100, 1),
+        }
 
-    return profile
+    # ── 内部方法 ──────────────────────────────────────────────────
 
+    def _extract_skills_from_text(self, text: str) -> list[str]:
+        """从文本中提取技能。"""
+        text_lower = text.lower()
+        found = set()
 
-# ═══════════════════════════════════════
-# JD 结构完整性评分
-# ═══════════════════════════════════════
+        for canonical, aliases in EXTENDED_SKILLS.items():
+            for alias in aliases:
+                if alias.lower() in text_lower:
+                    found.add(canonical)
+                    break
 
+        return sorted(found)
 
-def score_jd_structure(sections: Dict[str, str], description: str) -> int:
-    """
-    评估 JD 文档结构完整性 (1-10)。
-    """
-    score = 3  # 基准
+    def _extract_soft_skills(self, text: str) -> list[str]:
+        """识别软技能。"""
+        text_lower = text.lower()
+        found = set()
 
-    section_weights = {
-        'responsibilities': 2,
-        'requirements': 2,
-        'benefits': 1.5,
-        'preferred': 1,
-        'about_company': 0.5,
-    }
+        for canonical, keywords in SOFT_SKILLS.items():
+            for kw in keywords:
+                if kw in text or kw.lower() in text_lower:
+                    found.add(canonical)
+                    break
 
-    for section, weight in section_weights.items():
-        if section in sections and len(sections[section]) > 30:
-            score += weight
+        return sorted(found)
 
-    if description:
-        # 字数奖励
-        if len(description) > 3000:
-            score += 1.5
-        elif len(description) > 1500:
-            score += 1
-        elif len(description) > 800:
-            score += 0.5
+    def _extract_activities(self, text: str) -> list[str]:
+        """识别工作内容标签。"""
+        text_lower = text.lower()
+        found = set()
 
-    return min(10, round(score))
+        for label, keywords in JOB_ACTIVITIES.items():
+            for kw in keywords:
+                if kw in text or kw.lower() in text_lower:
+                    found.add(label)
+                    break
 
+        return sorted(found)
 
-# ═══════════════════════════════════════
-# 全量分析入口
-# ═══════════════════════════════════════
+    def _summarize_jd(self, desc: str, max_sentences: int = 3) -> str:
+        """简单 JD 摘要（提取前几句）。"""
+        if not desc:
+            return ""
 
-from dataclasses import dataclass, field, asdict
+        # 按句号/分号/换行分句
+        sentences = re.split(r'[。；;\n]', desc)
+        sentences = [s.strip() for s in sentences if len(s.strip()) > 10]
 
-
-@dataclass
-class JDAnalysisResult:
-    """单条 JD 深度分析结果。"""
-    job_id: int
-    function_category: str
-    function_confidence: float
-    tech_density: float
-    tech_keywords_count: int
-    top_tech_keywords: str  # JSON: {kw: count}
-    jd_structure_score: int
-    expected_education: str
-    expected_experience: str
-    english_required: str
-    management_required: str
-    oss_participation: str
-    has_responsibilities: bool
-    has_requirements: bool
-    has_benefits: bool
-    has_preferred: bool
-    # 职责/要求的数量估计
-    responsibility_count: int
-    requirement_count: int
+        return " | ".join(sentences[:max_sentences])
 
 
-def analyze_jd(job_id: int, title: str, description: Optional[str]) -> Optional[JDAnalysisResult]:
-    """
-    对单条 JD 做深度 NLP 分析。
-    仅对有足够描述内容的岗位进行分析。
-    """
-    if not description or len(description) < 50:
-        return None
+if __name__ == "__main__":
+    # 测试
+    import sys
+    ROOT = Path(__file__).resolve().parents[2]
+    db = ROOT / "data" / "processed" / "jobs.db"
 
-    # 章节切分
-    sections = split_sections(description)
+    analyzer = JDAnalyzer(db)
 
-    # 职能分类
-    func_cat, func_conf = classify_function(title, description)
+    # 批量分析成都市场
+    print("=" * 60)
+    print("📊 成都 JD 批量分析")
+    print("=" * 60)
 
-    # 技术密度
-    tech_info = compute_tech_density(description)
+    result = analyzer.batch_analyze(city="成都", limit=500)
+    print(f"分析岗位: {result['total_analyzed']} 条")
+    print(f"\nTOP 15 技能:")
+    for skill, cnt in result["skill_frequency"][:15]:
+        print(f"  {skill}: {cnt}")
 
-    # JD 结构评分
-    structure_score = score_jd_structure(sections, description)
+    print(f"\nTOP 10 工作内容:")
+    for act, cnt in result["top_activities"][:10]:
+        print(f"  {act}: {cnt}")
 
-    # 目标画像
-    profile = extract_candidate_profile(description)
+    print(f"\nTOP 10 软技能:")
+    for ss, cnt in result["top_soft_skills"][:10]:
+        print(f"  {ss}: {cnt}")
 
-    # 计数职责/要求条目（按行或编号分割）
-    req_text = sections.get('requirements', '')
-    resp_text = sections.get('responsibilities', '')
+    print(f"\nTOP 10 高薪技能:")
+    for skill, salary in result["top_salary_skills"][:10]:
+        print(f"  {skill}: ¥{salary:,.0f}/月")
 
-    resp_count = max(
-        len(re.findall(r'[（(]?\d+[）).、]', resp_text)),
-        len([l for l in resp_text.split('\n') if len(l.strip()) > 10])
-    )
+    # 职业路径
+    print("\n" + "=" * 60)
+    print("🛤️ 职业路径规划: Python 方向")
+    print("=" * 60)
 
-    req_count = max(
-        len(re.findall(r'[（(]?\d+[）).、]', req_text)),
-        len([l for l in req_text.split('\n') if len(l.strip()) > 10])
-    )
-
-    # Top tech keywords (top 10 by count)
-    top_kw = sorted(tech_info['keywords_found'].items(), key=lambda x: -x[1])[:10]
-    top_kw_str = ','.join(f'{k}:{v}' for k, v in top_kw)
-
-    return JDAnalysisResult(
-        job_id=job_id,
-        function_category=func_cat,
-        function_confidence=func_conf,
-        tech_density=tech_info['density'],
-        tech_keywords_count=tech_info['unique_count'],
-        top_tech_keywords=top_kw_str,
-        jd_structure_score=structure_score,
-        expected_education=profile.get('expected_education', '未明确'),
-        expected_experience=profile.get('expected_experience_years', '未明确'),
-        english_required=profile.get('english_required', '否'),
-        management_required=profile.get('management_required', '否'),
-        oss_participation=profile.get('oss_participation', '未提及'),
-        has_responsibilities=bool(resp_count),
-        has_requirements=bool(req_count),
-        has_benefits='benefits' in sections,
-        has_preferred='preferred' in sections,
-        responsibility_count=resp_count,
-        requirement_count=req_count,
-    )
-
-
-def batch_analyze_jd(conn, limit: Optional[int] = None) -> List[JDAnalysisResult]:
-    """批量分析有描述的岗位。"""
-    query = "SELECT id, title, description FROM jobs WHERE description IS NOT NULL AND length(description) > 50"
-    if limit:
-        query += f" LIMIT {limit}"
-
-    cur = conn.execute(query)
-    results = []
-    for row in cur:
-        result = analyze_jd(row[0], row[1], row[2])
-        if result:
-            results.append(result)
-
-    return results
-
-
-def create_jd_analysis_table(conn) -> None:
-    """创建 JD 深度分析表。"""
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS jd_deep_analysis (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            job_id INTEGER NOT NULL UNIQUE,
-            function_category TEXT,
-            function_confidence REAL,
-            tech_density REAL,
-            tech_keywords_count INTEGER,
-            top_tech_keywords TEXT,
-            jd_structure_score INTEGER,
-            expected_education TEXT,
-            expected_experience TEXT,
-            english_required TEXT,
-            management_required TEXT,
-            oss_participation TEXT,
-            has_responsibilities BOOLEAN,
-            has_requirements BOOLEAN,
-            has_benefits BOOLEAN,
-            has_preferred BOOLEAN,
-            responsibility_count INTEGER,
-            requirement_count INTEGER,
-            analyzed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY (job_id) REFERENCES jobs(id)
-        )
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_jd_analysis_job ON jd_deep_analysis(job_id)")
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_jd_analysis_func ON jd_deep_analysis(function_category)")
-    conn.commit()
-
-
-def insert_jd_analysis(conn, results: List[JDAnalysisResult]) -> int:
-    """批量插入 JD 分析结果。"""
-    rows = [
-        (
-            r.job_id, r.function_category, r.function_confidence,
-            r.tech_density, r.tech_keywords_count, r.top_tech_keywords,
-            r.jd_structure_score, r.expected_education, r.expected_experience,
-            r.english_required, r.management_required, r.oss_participation,
-            r.has_responsibilities, r.has_requirements, r.has_benefits,
-            r.has_preferred, r.responsibility_count, r.requirement_count,
-        )
-        for r in results
-    ]
-
-    conn.executemany("""
-        INSERT OR REPLACE INTO jd_deep_analysis (
-            job_id, function_category, function_confidence,
-            tech_density, tech_keywords_count, top_tech_keywords,
-            jd_structure_score, expected_education, expected_experience,
-            english_required, management_required, oss_participation,
-            has_responsibilities, has_requirements, has_benefits,
-            has_preferred, responsibility_count, requirement_count
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, rows)
-    conn.commit()
-    return len(rows)
+    path = analyzer.career_path("Python", current_skills=["Python", "MySQL", "Linux"])
+    print(f"当前技能: {path['current_skills']}")
+    print(f"市场覆盖: {path['coverage_pct']}%")
+    print(f"\n已有技能:")
+    for s in path["skills_you_have"]:
+        print(f"  ✅ {s['skill']} (市场出现 {s['frequency']} 次)")
+    print(f"\n推荐学习路径:")
+    for s in path["skills_to_learn"]:
+        print(f"  📚 {s['skill']} (优先级: {s['priority']}, 市场出现 {s['frequency']} 次)")

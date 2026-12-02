@@ -6,6 +6,8 @@ from typing import Optional
 import pandas as pd
 import streamlit as st
 
+from src.ui.job_quality_badge import add_quality_columns, render_quality_legend
+
 
 def render_llm_prompts(jobs: pd.DataFrame) -> None:
     """渲染 LLM 增强标签页。"""
@@ -13,8 +15,13 @@ def render_llm_prompts(jobs: pd.DataFrame) -> None:
         PromptEngine, TEMPLATES, batch_jd_summary_prompts,
     )
 
+    jobs = add_quality_columns(jobs)
+
     st.subheader("🤖 LLM 智能分析")
     st.caption("生成高质量 Prompt → 复制到豆包/DeepSeek → 贴回结果（零 API Key 消耗）")
+
+    # 图例说明
+    render_quality_legend()
 
     engine = PromptEngine()
 
@@ -149,6 +156,23 @@ def render_llm_prompts(jobs: pd.DataFrame) -> None:
                         mime="text/markdown",
                         key=f"dl_{i}",
                     )
+                    st.markdown("---")
+                    st.markdown("### 📥 贴回 LLM 回复")
+                    resp = st.text_area(
+                        "将 LLM 的回复粘贴到这里",
+                        height=200,
+                        placeholder="从豆包/DeepSeek 复制回复内容，粘贴到这里...",
+                        key=f"batch_resp_{i}",
+                    )
+                    if resp:
+                        st.success("✅ 回复已记录")
+                        st.download_button(
+                            f"💾 保存问答 {i+1}",
+                            f"# Prompt\n\n{pr.prompt}\n\n---\n\n# 回复\n\n{resp}",
+                            file_name=f"qa_{i+1}.md",
+                            mime="text/markdown",
+                            key=f"save_qa_{i}",
+                        )
 
     # ═══════════════════════════════════
     #  模式 6: 自定义
@@ -281,6 +305,8 @@ def _job_selector(
 
 def _build_jd_text(row: pd.Series) -> str:
     """构建增强 JD 文本。"""
+    from src.ui.job_quality_badge import render_job_badges
+
     parts = []
     if pd.notna(row.get("title")):
         parts.append(f"职位：{row['title']}")
@@ -298,6 +324,13 @@ def _build_jd_text(row: pd.Series) -> str:
         parts.append(f"技术要求：{row['skills']}")
     if pd.notna(row.get("industry")):
         parts.append(f"行业：{row['industry']}")
+
+    # 数据可信度信息
+    quality = row.get("quality_score")
+    if pd.notna(quality):
+        parts.append(f"数据质量分：{quality:.0f}/100（等级 {row.get('quality_grade','?')}）")
+    if pd.notna(row.get("freshness_days")):
+        parts.append(f"数据新鲜度：{int(row['freshness_days'])} 天前采集")
 
     desc = row.get("description", "")
     if pd.notna(desc) and desc:

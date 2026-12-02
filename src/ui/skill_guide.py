@@ -4,7 +4,7 @@ import streamlit as st
 from src.skill_guide import get_all_guides, get_learning_path_summary
 
 
-def render_skill_guide() -> None:
+def render_skill_guide(jobs=None) -> None:
     """渲染技能学习路线指南标签页。"""
     st.subheader("📚 技能学习路线")
     st.caption("基于真实招聘数据，分析每个技能的市场需求、学习路径、时间投入，帮你制定学习计划。")

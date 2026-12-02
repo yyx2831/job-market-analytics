@@ -26,7 +26,7 @@ def _load_chengdu(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql("""
         SELECT *
         FROM jobs
-        WHERE city = '成都'
+        WHERE is_active=1 AND city = '成都'
           AND salary_avg > 0
           AND salary_avg < 100000
     """, conn)
@@ -37,7 +37,7 @@ def _load_national(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql("""
         SELECT *
         FROM jobs
-        WHERE city IS NOT NULL
+        WHERE is_active=1 AND city IS NOT NULL
           AND city != '成都'
           AND city != ''
           AND city != '未知'

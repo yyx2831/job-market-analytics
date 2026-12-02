@@ -63,7 +63,7 @@ def _load_jobs() -> pd.DataFrame:
     conn = sqlite3.connect(DB_PATH)
     # Load key columns
     _JOBS_DF = pd.read_sql(
-        "SELECT id, title, company_name, city, skills, salary_avg, salary_min, salary_max, experience, industry FROM jobs WHERE skills IS NOT NULL AND skills != ''",
+        "SELECT id, title, company_name, city, skills, salary_avg, salary_min, salary_max, experience, industry FROM jobs WHERE is_active=1 AND skills IS NOT NULL AND skills != ''",
         conn,
     )
     conn.close()

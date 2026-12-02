@@ -1,0 +1,32 @@
+# 脚本索引
+
+- `scripts/build_database.py` — 
+- `scripts/clean_all_fields.py` — 全量数据清洗脚本 — industry/experience/education/company_size/financing_stage/publish_time。
+- `scripts/clean_city_data.py` — 城市字段清洗脚本 — 一次性修复所有 city/district 脏数据
+- `scripts/clean_data.py` — 数据清洗：标准化 experience 字段 + salary_unit 归一 + 未来日期修复 + 去重。
+- `scripts/clean_publish_time.py` — publish_time 数据清洗脚本
+- `scripts/clean_salary_data.py` — 薪资数据质量修复脚本
+- `scripts/collect_boss.py` — Boss直聘 移动端 API 采集器。
+- `scripts/collect_lagou.py` — 拉勾/猎聘 移动端 API 采集器。
+- `scripts/collect_near_zhonghe_v2.py` — [ARCHIVED REFERENCE] 51job 成都前端岗位补充采集（v2）- 针对上次被反爬阻断的13个关键词。
+- `scripts/daily_crawl.py` — 每日定时采集脚本 — mobile_51job + 数据库统计 + 告警摘要。
+- `scripts/daily_push.py` — 每日岗位推送 — 采集后自动扫描新岗位，输出推送内容供 cron 投递。
+- `scripts/dedup_cross_source.py` — 跨来源去重 — 标准化标题后按公司+城市分组，保留信息最全的记录。
+- `scripts/dedup_sources.py` — 来源去重脚本
+- `scripts/diff_analysis.py` — 增量差异分析脚本 — 对比最近两次 collection_batch 的数据变化。
+- `scripts/doubao_auto.py` — 豆包桌面应用自动化 — 使用 CGEvent API 模拟键盘操作。
+- `scripts/extract_skills.py` — 逐岗位技能提取脚本 — 对 title + description 做技能词典匹配，更新 SQLite skills 列。
+- `scripts/fix_salary_anomalies.py` — 数据质量 v2 — 薪资异常检测与修复。
+- `scripts/generate_eda_report.py` — 轻量级自动化 EDA 报告生成器（无需 ydata-profiling）。
+- `scripts/generate_mock_jsonl.py` — 生成 mock raw JSONL，模拟真实爬虫产出的原始数据格式。
+- `scripts/generate_project_docs.py` — 生成项目 README 和模块索引文档。
+- `scripts/generate_report.py` — 定时报告生成脚本 — 可配合 cron 定时执行。
+- `scripts/jsonl_to_csv.py` — 将 mock raw JSONL 转换为兼容数据库的 CSV 格式。
+- `scripts/normalize_raw_jobs.py` — 离线归一化入口：将原始 JSONL 转为兼容 CSV，生成质量报告。
+- `scripts/predict_missing_salary.py` — 批量预测补全缺失薪资 — 用已训练的 salary_model_v2.pkl 给零薪资岗位预测。
+- `scripts/run_chengdu_pipeline.py` — 成都岗位数据管道 - 一键采集+入库+刷新。
+- `scripts/run_pipeline.py` — 采集框架 MVP 全链路：mock raw JSONL → compatible CSV → SQLite → Streamlit。
+- `scripts/run_spider.py` — 采集入口脚本。
+- `scripts/train_salary_model.py` — 训练薪资预测模型 v2 并持久化到磁盘。
+- `scripts/weekly_report.py` — 成都市场周报生成器 — Markdown 格式。
+- `scripts/weekly_retrain.py` — 模型重训练 + 数据质量报告 — 供 cron 定期调用。

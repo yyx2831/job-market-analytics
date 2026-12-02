@@ -301,7 +301,7 @@ class BaseCollector(ABC):
     def _load_progress(self) -> set[str]:
         pf = self._progress_file()
         if pf.exists():
-            return set(json.loads(pf.read_text()))
+            return set(json.loads(pf.read_text(encoding="utf-8", errors="replace")))
         return set()
 
     def _save_progress(self) -> None:

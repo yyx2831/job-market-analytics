@@ -141,7 +141,7 @@ def load_jobs(db_path: str, family_filter: str = None, city_filter: str = None) 
                salary_avg, salary_min, salary_max, salary_unit,
                experience, education, skills
         FROM jobs
-        WHERE salary_avg > 0 AND salary_avg/1000 < 100
+        WHERE is_active=1 AND salary_avg > 0 AND salary_avg/1000 < 100
     """
     params = []
     if city_filter:

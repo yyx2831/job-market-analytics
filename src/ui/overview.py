@@ -7,17 +7,48 @@ import plotly.express as px
 import streamlit as st
 
 
-def load_data(conn) -> pd.DataFrame:
-    """从数据库加载岗位数据全量。"""
-    cols = [
-        "id", "source", "title", "company_name", "city", "district",
-        "salary_text", "salary_min", "salary_max", "salary_avg", "salary_months",
-        "experience", "education", "industry", "company_size", "financing_stage",
-        "source_url", "publish_time", "crawl_time", "skills",
-        "collection_batch", "is_active"
-    ]
-    q = f"SELECT {','.join(c for c in cols)} FROM jobs"
-    return pd.read_sql(q, conn)
+def load_data(conn=None) -> pd.DataFrame:
+    """从数据库加载岗位数据全量（带 Streamlit 缓存，5 分钟 TTL）。
+    
+    Args:
+        conn: 可选的 SQLite 连接（仅用于获取数据库路径，实际查询使用内部连接）
+    """
+    import os
+    import time
+
+    # 获取数据库路径
+    if conn is not None:
+        db_path = conn.execute("PRAGMA database_list").fetchone()[2]
+        conn.close()  # 关闭外部连接，内部自管
+    else:
+        from pathlib import Path
+        db_path = str(Path(__file__).resolve().parents[2] / "data" / "processed" / "jobs.db")
+
+    try:
+        db_mtime = os.path.getmtime(db_path)
+    except (OSError, TypeError):
+        db_mtime = time.time()
+
+    @st.cache_data(ttl=300, max_entries=3, show_spinner=False)
+    def _load_cached(_mtime: int, _db_path: str):
+        cols = [
+            "id", "source", "title", "company_name", "city", "district",
+            "salary_text", "salary_min", "salary_max", "salary_avg", "salary_months",
+            "salary_unit", "experience", "education", "industry", "company_size",
+            "financing_stage", "source_url", "publish_time", "crawl_time", "skills",
+            "description", "collection_batch", "is_active", "salary_predicted"
+        ]
+        q = f"SELECT {','.join(c for c in cols)} FROM jobs WHERE is_active=1"
+        import sqlite3
+        _conn = sqlite3.connect(_db_path)
+        df = pd.read_sql(q, _conn)
+        _conn.close()
+        # 自动分类（缓存在 load_data 内）
+        from src.nlp import classify_dataframe
+        df = classify_dataframe(df)
+        return df
+
+    return _load_cached(int(db_mtime), str(db_path))
 
 
 def _extract_skills(series: pd.Series) -> Dict[str, int]:
@@ -40,6 +71,10 @@ def apply_filters(jobs: pd.DataFrame, keyword: str,
                   real_only: bool, skills_filter: 'str | None') -> pd.DataFrame:
     """应用侧边栏筛选到 DataFrame。"""
     result = jobs.copy()
+
+    # 过滤非活跃岗位（去重标记）
+    if "is_active" in result.columns:
+        result = result[result["is_active"] != 0]
 
     if "city" in result.columns:
         result = result[result["city"].notna()]
@@ -120,11 +155,15 @@ def render_sidebar(jobs: pd.DataFrame) -> dict:
 
 def render_overview(jobs: pd.DataFrame, city_list: list[str]) -> None:
     """渲染概览标签页 — KPI 卡片、类别分布、热门技能。
-    
+
     单城：综合 KPI + 饼图/直方图/技能排行。
     多城：按城市拆分的对比图表。
     """
     from src.analytics import overview_metrics
+    from src.ui.job_quality_badge import add_quality_columns, render_quality_legend
+
+    # 添加数据可信度列
+    jobs = add_quality_columns(jobs)
 
     st.subheader("📊 数据概览")
     city_str = f"{city_list[0]}" if len(city_list) == 1 else f"{len(city_list)} 个城市"
@@ -138,6 +177,26 @@ def render_overview(jobs: pd.DataFrame, city_list: list[str]) -> None:
     col2.metric("公司数", f"{kpis['company_count']} 家")
     col3.metric("薪资中位", f"{kpis['median_salary']:.1f}K/月")
     col4.metric("平均薪资", f"{kpis['avg_salary']:.1f}K/月")
+
+    # 数据可信度概览
+    col_q1, col_q2, col_q3 = st.columns(3)
+    if "salary_confidence" in jobs.columns:
+        real_count = int((jobs["salary_confidence"] == "real").sum())
+        pred_count = int((jobs["salary_confidence"] == "predicted").sum())
+        col_q1.metric("真实薪资", f"{real_count} 条")
+        col_q2.metric("预测薪资", f"{pred_count} 条")
+    if "quality_score" in jobs.columns:
+        avg_quality = jobs["quality_score"].mean()
+        col_q3.metric("平均质量分", f"{avg_quality:.0f}/100")
+
+    # 图例说明
+    render_quality_legend()
+
+    # 薪资数据质量提示
+    if "salary_predicted" in jobs.columns:
+        pred_count = int(jobs["salary_predicted"].sum())
+        real_count = len(jobs) - pred_count
+        st.info(f"💡 薪资数据：{real_count} 条原始薪资 + {pred_count} 条模型预测（R²=0.74）")
 
     # ── 多城对比：城市级 KPI 表 ──
     if multi_city and "city" in jobs.columns:
@@ -154,6 +213,21 @@ def render_overview(jobs: pd.DataFrame, city_list: list[str]) -> None:
             st.dataframe(city_stats, use_container_width=True, hide_index=True)
 
     st.markdown("---")
+
+    # 最近新增岗位
+    if "crawl_time" in jobs.columns:
+        recent = jobs.copy()
+        recent["crawl_time"] = pd.to_datetime(recent["crawl_time"], errors="coerce")
+        recent = recent.dropna(subset=["crawl_time"]).sort_values("crawl_time", ascending=False).head(10)
+        if not recent.empty:
+            with st.expander(f"📦 最近采集新增（{len(recent)} 条）", expanded=False):
+                display_cols = [c for c in ["title", "company_name", "city", "salary_avg", "source", "crawl_time"] if c in recent.columns]
+                show = recent[display_cols].copy()
+                if "salary_avg" in show.columns:
+                    show["salary_avg"] = show["salary_avg"].apply(lambda x: f"¥{x:,.0f}" if pd.notna(x) and x > 0 else "-")
+                if "crawl_time" in show.columns:
+                    show["crawl_time"] = show["crawl_time"].dt.strftime("%m-%d %H:%M")
+                st.dataframe(show, use_container_width=True, hide_index=True)
 
     # 三列：类别分布 + 薪资分布 + 热门技能（多城时追加城市对比）
     if "category" in jobs.columns:
